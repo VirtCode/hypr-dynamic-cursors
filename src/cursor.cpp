@@ -475,7 +475,7 @@ void CDynamicCursors::debugMorphShape(const std::string& shape) {
 }
 
 void CDynamicCursors::onTick(Pointer::CPointerManager* pointers) {
-    morph.onTick(pointers);
+    morph.onTick(pointers, resultShown.scale);
 
     if (morphSoftware && !morph.pending() && !morph.active()) {
         Pointer::mgr()->unlockSoftwareAll();

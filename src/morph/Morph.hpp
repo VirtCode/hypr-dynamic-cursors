@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <hyprcursor/hyprcursor.hpp>
 #include <hyprland/src/render/Texture.hpp>
 #include <hyprutils/memory/SharedPtr.hpp>
@@ -23,7 +24,8 @@ class CMorphHandler {
     void onShape(const std::string& shape);
 
     // Advance the spring and rasterize a new frame when needed.
-    void onTick(Pointer::CPointerManager* pointers);
+    // `zoom` is the current shake magnification, used to size the raster.
+    void onTick(Pointer::CPointerManager* pointers, double zoom = 1.0);
 
     bool                                    active() const;
     bool                                    pending() const;
@@ -43,7 +45,16 @@ class CMorphHandler {
     SMorphOutline to;
     std::string   currentShape;
 
-    double value = 1.0, velocity = 0.0;
+    // morph progress in 0..1, derived from wall-clock time so it is independent
+    // of how often (or how evenly) we are ticked
+    double                                value = 1.0;
+    std::chrono::steady_clock::time_point startedAt;
+
+    // reused every frame to avoid per-tick allocations
+    SMorphOutline scratch;
+    // what the current texture shows, to skip frames that would look identical
+    SMorphOutline lastDrawn;
+    int           lastRasterPx = 0;
 
     SP<Pointer::Cursor::CCursorBuffer> buffer;
     SP<Render::ITexture>               texture;

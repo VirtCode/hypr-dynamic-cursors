@@ -17,6 +17,9 @@
 
 using namespace Hyprutils::Math;
 
+// looked up once; getenv scans the whole environment on every call
+static const bool MORPH_DEBUG = std::getenv("DC_MORPH") != nullptr;
+
 CMorphHandler::CMorphHandler() = default;
 
 CMorphHandler::~CMorphHandler() = default;
@@ -33,7 +36,7 @@ bool CMorphHandler::ensureManager() {
         if (const char* envTheme = std::getenv("HYPRCURSOR_THEME"))
             name = envTheme;
     }
-    if (std::getenv("DC_MORPH"))
+    if (MORPH_DEBUG)
         std::fprintf(stderr, "[morph] ensureManager theme='%s'\n", name.c_str());
     if (name.empty())
         return false;
@@ -43,12 +46,12 @@ bool CMorphHandler::ensureManager() {
     manager                      = makeUnique<Hyprcursor::CHyprcursorManager>(name.c_str(), options);
 
     if (!manager->valid()) {
-        if (std::getenv("DC_MORPH"))
+        if (MORPH_DEBUG)
             std::fprintf(stderr, "[morph] manager invalid for '%s'\n", name.c_str());
         manager.reset();
         return false;
     }
-    if (std::getenv("DC_MORPH"))
+    if (MORPH_DEBUG)
         std::fprintf(stderr, "[morph] manager ready for '%s'\n", name.c_str());
 
     themeName = name;
@@ -75,11 +78,11 @@ bool CMorphHandler::getOutline(const std::string& shape, SMorphOutline& out) {
         themeShape = alias->second;
 
     auto data = manager->getRawShapeData(themeShape.c_str());
-    if (std::getenv("DC_MORPH"))
+    if (MORPH_DEBUG)
         std::fprintf(stderr, "[morph] raw '%s' type=%d images=%zu\n", themeShape.c_str(), (int)data.type, data.images.size());
     if (data.images.empty() && themeShape != shape) {
         data = manager->getRawShapeData(shape.c_str());
-        if (std::getenv("DC_MORPH"))
+        if (MORPH_DEBUG)
             std::fprintf(stderr, "[morph] raw fallback '%s' type=%d images=%zu\n", shape.c_str(), (int)data.type, data.images.size());
     }
     SMorphOutline parsed;
@@ -103,14 +106,13 @@ void CMorphHandler::onShape(const std::string& shape) {
     if (!morphShouldRun())
         return;
 
-    if (std::getenv("DC_MORPH"))
+    if (MORPH_DEBUG)
         std::fprintf(stderr, "[morph] onShape '%s'\n", shape.c_str());
     if (shape.empty() || shape == "clientside" || shape == "none") {
         from.clear();
         to.clear();
         currentShape.clear();
         value = 1.0;
-        velocity = 0.0;
         buffer.reset();
         texture.reset();
         return;
@@ -118,7 +120,7 @@ void CMorphHandler::onShape(const std::string& shape) {
 
     SMorphOutline next;
     if (!getOutline(shape, next)) {
-        if (std::getenv("DC_MORPH"))
+        if (MORPH_DEBUG)
             std::fprintf(stderr, "[morph] no outline for '%s'\n", shape.c_str());
         // No vector data for this shape: stop morphing and let the theme draw it.
         if (texture) {
@@ -128,7 +130,7 @@ void CMorphHandler::onShape(const std::string& shape) {
         currentShape = shape;
         return;
     }
-    if (std::getenv("DC_MORPH"))
+    if (MORPH_DEBUG)
         std::fprintf(stderr, "[morph] outline for '%s': %zu points\n", shape.c_str(), next.points.size());
 
     if (next.points.empty() || (currentShape == shape && to.valid))
@@ -142,7 +144,6 @@ void CMorphHandler::onShape(const std::string& shape) {
         to           = next;
         currentShape = shape;
         value        = 1.0;
-        velocity     = 0.0;
         buffer.reset();
         texture.reset();
         return;
@@ -151,12 +152,15 @@ void CMorphHandler::onShape(const std::string& shape) {
     SMorphOutline snapshot;
     if (to.valid && to.points.size() == next.points.size()) {
         if (value < 1.0 && from.valid && from.points.size() == to.points.size())
-            snapshot = SvgOutline::interpolate(from, to, std::clamp(value, 0.0, 1.0));
+            SvgOutline::interpolateInto(from, to, std::clamp(value, 0.0, 1.0), snapshot);
         else
             // The previous morph already finished: start from the shape that
             // is actually on screen, not from the new target.
             snapshot = to;
-        snapshot.hotspot = to.hotspot;
+        // (the snapshot's hotspot is already the interpolated one; overwriting it
+        // with `to.hotspot` made the hotspot jump when retargeting mid-morph)
+        // pair up vertices so the shapes do not twist through each other
+        SvgOutline::align(snapshot, next);
     } else {
         snapshot = next;
     }
@@ -165,14 +169,16 @@ void CMorphHandler::onShape(const std::string& shape) {
     to           = next;
     currentShape = shape;
     value        = 0.0;
-    velocity     = 0.0;
+    startedAt    = std::chrono::steady_clock::now();
+    lastDrawn.clear();
+    lastRasterPx = 0;
 }
 
 void CMorphHandler::rasterize(const SMorphOutline& current) {
     if (!current.valid || current.points.empty())
         return;
 
-    if (std::getenv("DC_MORPH"))
+    if (MORPH_DEBUG)
         std::fprintf(stderr, "[morph] rasterize t=%.3f\n", value);
 
     cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, rasterPx, rasterPx);
@@ -206,11 +212,23 @@ void CMorphHandler::rasterize(const SMorphOutline& current) {
                                                          Vector2D{current.hotspot.x * rasterPx, current.hotspot.y * rasterPx});
     texture = g_pHyprRenderer->createTexture(SP<Aquamarine::IBuffer>(buffer));
     cairo_surface_destroy(surf);
-    if (std::getenv("DC_MORPH"))
+    if (MORPH_DEBUG)
         std::fprintf(stderr, "[morph] texture=%p\n", (void*)texture.get());
 }
 
-void CMorphHandler::onTick(Pointer::CPointerManager* pointers) {
+// largest distance (in raster pixels) any vertex or the hotspot moved between two outlines
+static double maxDisplacement(const SMorphOutline& a, const SMorphOutline& b, double px) {
+    if (!a.valid || !b.valid || a.points.size() != b.points.size())
+        return 1e9;
+
+    double m = std::hypot(a.hotspot.x - b.hotspot.x, a.hotspot.y - b.hotspot.y);
+    for (size_t i = 0; i < a.points.size(); ++i)
+        m = std::max(m, std::hypot(a.points[i].x - b.points[i].x, a.points[i].y - b.points[i].y));
+
+    return m * px;
+}
+
+void CMorphHandler::onTick(Pointer::CPointerManager* pointers, double zoom) {
     if (!morphShouldRun() || !to.valid || value >= 1.0)
         return;
 
@@ -218,31 +236,47 @@ void CMorphHandler::onTick(Pointer::CPointerManager* pointers) {
     if (g_pConfigHandler && g_pConfigHandler->c_morphDuration)
         duration = std::clamp((int)g_pConfigHandler->c_morphDuration->value(), 50, 5000);
 
-    // Critically damped spring: ~99% settled after omega * t = 6.6.
-    const double omega    = 6.6 / (duration / 1000.0);
-    const double k        = omega * omega;
-    const double damping  = 2.0 * omega;
-    const double dt       = 1.0 / 60.0;
+    const double seconds = duration / 1000.0;
+    const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - startedAt).count();
 
-    if (pointers) {
-        const double base = pointers->m_currentCursorImage.size.x * pointers->m_currentCursorImage.scale;
-        rasterPx          = std::clamp((int)std::round(base * 2.0), 48, 256);
+    // Critically damped spring in closed form: x(t) = 1 - (1 + w t) e^(-w t).
+    // This is exact and independent of tick rate, unlike integrating with a
+    // fixed dt. w is chosen so the morph is 99.7% settled after `duration`.
+    constexpr double SETTLE = 8.0;
+    if (elapsed >= seconds)
+        value = 1.0;
+    else {
+        const double x = SETTLE / seconds * elapsed;
+        value          = 1.0 - (1.0 + x) * std::exp(-x);
     }
 
-    velocity += ((1.0 - value) * k - velocity * damping) * dt;
-    value += velocity * dt;
-
-    if (value >= 0.99) {
-        value = 1.0;
+    if (value >= 1.0) {
         // Hand the cursor back to the theme once the morph has settled.
         buffer.reset();
         texture.reset();
+        lastDrawn.clear();
         if (pointers)
             pointers->damageIfSoftware();
         return;
     }
 
-    rasterize(SvgOutline::interpolate(from, to, std::clamp(value, 0.0, 1.0)));
+    // Raster at roughly the size it is shown at, rounded to 16px steps so the
+    // size does not change every tick while the shake zoom is ramping.
+    if (pointers) {
+        const double base = pointers->m_currentCursorImage.size.x * pointers->m_currentCursorImage.scale;
+        rasterPx          = std::clamp((int)(std::ceil(base * 1.5 * std::max(1.0, zoom) / 16.0) * 16), 32, 256);
+    }
+
+    SvgOutline::interpolateInto(from, to, value, scratch);
+
+    // Skip frames that would be visually identical to what is already shown.
+    if (texture && rasterPx == lastRasterPx && maxDisplacement(scratch, lastDrawn, rasterPx) < 0.25)
+        return;
+
+    rasterize(scratch);
+    lastDrawn    = scratch;
+    lastRasterPx = rasterPx;
+
     if (pointers)
         pointers->damageIfSoftware();
 }

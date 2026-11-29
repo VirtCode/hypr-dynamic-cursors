@@ -28,4 +28,11 @@ namespace SvgOutline {
 
     /* Linear interpolation between two normalized outlines. */
     SMorphOutline interpolate(const SMorphOutline& from, const SMorphOutline& to, double t);
+
+    /* Same, but writes into `out`, reusing its storage (no allocation per frame). */
+    void interpolateInto(const SMorphOutline& from, const SMorphOutline& to, double t, SMorphOutline& out);
+
+    /* Cyclically shifts `moving` so its vertices pair up with those of `ref`
+       with the least total displacement. Call before morphing ref -> moving. */
+    void align(const SMorphOutline& ref, SMorphOutline& moving);
 }

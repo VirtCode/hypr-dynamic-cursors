@@ -40,16 +40,22 @@ class CPathParser {
             if (isCommand(m_d[m_pos]))
                 cmd = m_d[m_pos++];
 
+            // what kind of curve the *previous* command was, for S/T reflection
+            const Prev prev = m_prev;
+            m_prev          = Prev::OTHER;
+
             switch (cmd) {
                 case 'M':
                 case 'm': {
                     auto p = readPoint();
                     if (!p)
-                        return m_paths;
+                        return finish();
                     if (cmd == 'm')
                         *p = *p + m_current;
-                    m_current  = *p;
-                    m_start    = *p;
+                    if (m_path.size() > 2)
+                        m_paths.push_back(m_path);
+                    m_current = *p;
+                    m_start   = *p;
                     m_path.clear();
                     m_path.push_back(*p);
                     // subsequent pairs after M are implicit L
@@ -60,7 +66,7 @@ class CPathParser {
                 case 'l': {
                     auto p = readPoint();
                     if (!p)
-                        return m_paths;
+                        return finish();
                     if (cmd == 'l')
                         *p = *p + m_current;
                     m_current = *p;
@@ -71,7 +77,7 @@ class CPathParser {
                 case 'h': {
                     auto v = readNumber();
                     if (!v)
-                        return m_paths;
+                        return finish();
                     m_current.x = (cmd == 'h') ? m_current.x + *v : *v;
                     m_path.push_back(m_current);
                     break;
@@ -80,7 +86,7 @@ class CPathParser {
                 case 'v': {
                     auto v = readNumber();
                     if (!v)
-                        return m_paths;
+                        return finish();
                     m_current.y = (cmd == 'v') ? m_current.y + *v : *v;
                     m_path.push_back(m_current);
                     break;
@@ -89,22 +95,26 @@ class CPathParser {
                 case 'c': {
                     auto c1 = readPoint(), c2 = readPoint(), p = readPoint();
                     if (!c1 || !c2 || !p)
-                        return m_paths;
+                        return finish();
                     if (cmd == 'c') {
                         *c1 = *c1 + m_current;
                         *c2 = *c2 + m_current;
                         *p  = *p + m_current;
                     }
                     flattenCubic(m_current, *c1, *c2, *p);
-                    m_current = *p;
+                    m_current  = *p;
+                    m_prevCtrl = *c2;
+                    m_prev     = Prev::CUBIC;
                     break;
                 }
                 case 'S':
                 case 's': {
                     auto c2 = readPoint(), p = readPoint();
                     if (!c2 || !p)
-                        return m_paths;
-                    SPoint c1 = m_current * 2 - m_prevCtrl;
+                        return finish();
+                    // first control point is the reflection of the previous one,
+                    // but only if the previous command was a cubic; else it is the current point
+                    SPoint c1 = prev == Prev::CUBIC ? m_current * 2 - m_prevCtrl : m_current;
                     if (cmd == 's') {
                         *c2 = *c2 + m_current;
                         *p  = *p + m_current;
@@ -112,13 +122,14 @@ class CPathParser {
                     flattenCubic(m_current, c1, *c2, *p);
                     m_prevCtrl = *c2;
                     m_current  = *p;
+                    m_prev     = Prev::CUBIC;
                     break;
                 }
                 case 'Q':
                 case 'q': {
                     auto c = readPoint(), p = readPoint();
                     if (!c || !p)
-                        return m_paths;
+                        return finish();
                     if (cmd == 'q') {
                         *c = *c + m_current;
                         *p = *p + m_current;
@@ -126,40 +137,43 @@ class CPathParser {
                     flattenQuad(m_current, *c, *p);
                     m_current  = *p;
                     m_prevCtrl = *c;
+                    m_prev     = Prev::QUAD;
                     break;
                 }
                 case 'T':
                 case 't': {
                     auto p = readPoint();
                     if (!p)
-                        return m_paths;
-                    SPoint c = m_current * 2 - m_prevCtrl;
+                        return finish();
+                    SPoint c = prev == Prev::QUAD ? m_current * 2 - m_prevCtrl : m_current;
                     if (cmd == 't')
                         *p = *p + m_current;
                     flattenQuad(m_current, c, *p);
                     m_prevCtrl = c;
                     m_current  = *p;
+                    m_prev     = Prev::QUAD;
                     break;
                 }
                 case 'A':
                 case 'a': {
-                    // Adwaita's cursor SVGs do not use arcs. Consume the seven
-                    // parameters and approximate with a line to the endpoint.
-                    for (int i = 0; i < 7; ++i)
-                        if (!readNumber())
-                            return m_paths;
-                    auto end = SPoint{m_numbers[m_numbers.size() - 2], m_numbers[m_numbers.size() - 1]};
+                    auto rx = readNumber(), ry = readNumber(), rot = readNumber();
+                    auto large = readFlag(), sweep = readFlag();
+                    auto p = readPoint();
+                    if (!rx || !ry || !rot || !large || !sweep || !p)
+                        return finish();
                     if (cmd == 'a')
-                        end = end + m_current;
-                    m_current = end;
-                    m_path.push_back(end);
+                        *p = *p + m_current;
+                    flattenArc(m_current, *rx, *ry, *rot, *large, *sweep, *p);
+                    m_current = *p;
                     break;
                 }
                 case 'Z':
                 case 'z': {
                     if (m_path.size() > 2)
                         m_paths.push_back(m_path);
+                    // a drawing command directly after Z starts a new subpath at the start point
                     m_path.clear();
+                    m_path.push_back(m_start);
                     m_current = m_start;
                     cmd       = 0;
                     break;
@@ -170,9 +184,7 @@ class CPathParser {
             }
         }
 
-        if (m_path.size() > 2)
-            m_paths.push_back(m_path);
-        return m_paths;
+        return finish();
     }
 
   private:
@@ -194,7 +206,6 @@ class CPathParser {
         if (end == m_d.c_str() + m_pos)
             return std::nullopt;
         m_pos = end - m_d.c_str();
-        m_numbers.push_back(v);
         return v;
     }
 
@@ -206,6 +217,70 @@ class CPathParser {
         if (!y)
             return std::nullopt;
         return SPoint{*x, *y};
+    }
+
+    // arc flags may be written without separators ("a1 1 0 011 1")
+    std::optional<bool> readFlag() {
+        skipWs();
+        if (m_pos >= m_d.size() || (m_d[m_pos] != '0' && m_d[m_pos] != '1'))
+            return std::nullopt;
+        return m_d[m_pos++] == '1';
+    }
+
+    std::vector<std::vector<SPoint>> finish() {
+        if (m_path.size() > 2)
+            m_paths.push_back(m_path);
+        m_path.clear();
+        return m_paths;
+    }
+
+    // SVG 1.1 implementation notes, appendix F.6: endpoint to center parameterization
+    void flattenArc(const SPoint& p0, double rx, double ry, double rotDeg, bool large, bool sweep, const SPoint& p1) {
+        rx = std::abs(rx);
+        ry = std::abs(ry);
+        if (rx == 0 || ry == 0 || (p0.x == p1.x && p0.y == p1.y)) {
+            m_path.push_back(p1);
+            return;
+        }
+
+        const double phi = rotDeg * std::numbers::pi / 180.0, cp = std::cos(phi), sp = std::sin(phi);
+        const double dx = (p0.x - p1.x) / 2, dy = (p0.y - p1.y) / 2;
+        const double x1 = cp * dx + sp * dy, y1 = -sp * dx + cp * dy;
+
+        const double lambda = (x1 * x1) / (rx * rx) + (y1 * y1) / (ry * ry);
+        if (lambda > 1) {
+            rx *= std::sqrt(lambda);
+            ry *= std::sqrt(lambda);
+        }
+
+        const double num   = rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1;
+        const double den   = rx * rx * y1 * y1 + ry * ry * x1 * x1;
+        double       coeff = den == 0 ? 0 : std::sqrt(std::max(0.0, num / den));
+        if (large == sweep)
+            coeff = -coeff;
+
+        const double cxp = coeff * (rx * y1 / ry), cyp = coeff * -(ry * x1 / rx);
+        const double cx = cp * cxp - sp * cyp + (p0.x + p1.x) / 2, cy = sp * cxp + cp * cyp + (p0.y + p1.y) / 2;
+
+        auto angle = [](double ux, double uy, double vx, double vy) {
+            double a = std::atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+            return a;
+        };
+
+        const double theta = angle(1, 0, (x1 - cxp) / rx, (y1 - cyp) / ry);
+        double       delta = angle((x1 - cxp) / rx, (y1 - cyp) / ry, (-x1 - cxp) / rx, (-y1 - cyp) / ry);
+        if (!sweep && delta > 0)
+            delta -= 2 * std::numbers::pi;
+        else if (sweep && delta < 0)
+            delta += 2 * std::numbers::pi;
+
+        const int steps = std::max(4, (int)std::ceil(std::abs(delta) / (std::numbers::pi / 2) * 16));
+        for (int i = 1; i <= steps; ++i) {
+            const double t = theta + delta * i / steps;
+            const double ex = rx * std::cos(t), ey = ry * std::sin(t);
+            m_path.push_back({cp * ex - sp * ey + cx, sp * ex + cp * ey + cy});
+        }
+        m_path.back() = p1; // no drift on the endpoint
     }
 
     void flattenCubic(const SPoint& p0, const SPoint& p1, const SPoint& p2, const SPoint& p3) {
@@ -227,9 +302,11 @@ class CPathParser {
         }
     }
 
+    enum class Prev { OTHER, CUBIC, QUAD };
+    Prev                          m_prev = Prev::OTHER;
+
     const std::string&            m_d;
     size_t                        m_pos = 0;
-    std::vector<double>           m_numbers;
     std::vector<SPoint>           m_path;
     std::vector<std::vector<SPoint>> m_paths;
     SPoint                        m_current{0, 0};
@@ -247,31 +324,94 @@ double area(const std::vector<SPoint>& pts) {
     return a / 2;
 }
 
-std::vector<SPoint> resampleClosed(const std::vector<SPoint>& pts, int n) {
+std::vector<SPoint> resampleClosed(const std::vector<SPoint>& input, int n) {
     std::vector<SPoint> out;
-    if (pts.size() < 2 || n < 3)
+    if (input.size() < 3 || n < 3)
         return out;
 
-    // cumulative arc length
-    std::vector<double> cumulative{0};
-    for (size_t i = 0; i < pts.size(); ++i)
-        cumulative.push_back(cumulative.back() + std::hypot(pts[(i + 1) % pts.size()].x - pts[i].x, pts[(i + 1) % pts.size()].y - pts[i].y));
+    // drop consecutive duplicates (including across the closing edge)
+    std::vector<SPoint> pts;
+    pts.reserve(input.size());
+    for (const auto& p : input)
+        if (pts.empty() || std::hypot(p.x - pts.back().x, p.y - pts.back().y) > 1e-9)
+            pts.push_back(p);
+    while (pts.size() > 1 && std::hypot(pts.front().x - pts.back().x, pts.front().y - pts.back().y) <= 1e-9)
+        pts.pop_back();
+    if (pts.size() < 3)
+        return out;
 
-    double total = cumulative.back();
+    const size_t        m = pts.size();
+    std::vector<double> cumulative(m + 1, 0.0);
+    for (size_t i = 0; i < m; ++i)
+        cumulative[i + 1] = cumulative[i] + std::hypot(pts[(i + 1) % m].x - pts[i].x, pts[(i + 1) % m].y - pts[i].y);
+
+    const double total = cumulative[m];
     if (total <= 0)
         return out;
 
-    size_t seg = 0;
-    for (int i = 0; i < n; ++i) {
-        double target = total * i / n;
-        while (seg + 1 < cumulative.size() && cumulative[seg + 1] < target)
-            seg++;
-        double len = cumulative[seg + 1] - cumulative[seg];
-        double t   = len > 0 ? (target - cumulative[seg]) / len : 0;
-        const auto& a = pts[seg];
-        const auto& b = pts[(seg + 1) % pts.size()];
-        out.push_back({a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t});
+    // position along the outline (arc length) -> point
+    auto at = [&](double s) -> SPoint {
+        s = std::fmod(std::fmod(s, total) + total, total);
+        size_t seg = std::upper_bound(cumulative.begin(), cumulative.end(), s) - cumulative.begin();
+        seg        = seg == 0 ? 0 : std::min(seg - 1, m - 1);
+        const double len = cumulative[seg + 1] - cumulative[seg];
+        const double t   = len > 0 ? (s - cumulative[seg]) / len : 0;
+        const auto&  a   = pts[seg];
+        const auto&  b   = pts[(seg + 1) % m];
+        return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
+    };
+
+    // sharp corners (arrow tip, i-beam serifs, ...) must survive resampling, so
+    // they are always samples and uniform sampling only happens between them
+    constexpr double CORNER_COS = 0.766; // cos(40°): turns sharper than this are corners
+    std::vector<double> corners; // arc-length positions
+    for (size_t i = 0; i < m; ++i) {
+        const auto&  a  = pts[(i + m - 1) % m];
+        const auto&  b  = pts[i];
+        const auto&  c  = pts[(i + 1) % m];
+        const double ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y;
+        const double lu = std::hypot(ux, uy), lv = std::hypot(vx, vy);
+        if (lu <= 0 || lv <= 0)
+            continue;
+        if ((ux * vx + uy * vy) / (lu * lv) < CORNER_COS)
+            corners.push_back(cumulative[i]);
     }
+
+    if (corners.empty() || (int)corners.size() * 2 > n) {
+        for (int i = 0; i < n; ++i)
+            out.push_back(at(total * i / n));
+        return out;
+    }
+
+    // distribute the remaining samples over the spans between corners by length
+    const size_t       c = corners.size();
+    std::vector<double> span(c);
+    for (size_t k = 0; k < c; ++k)
+        span[k] = (k + 1 < c ? corners[k + 1] : corners[0] + total) - corners[k];
+
+    const int           spare = n - (int)c;
+    std::vector<int>    extra(c, 0);
+    std::vector<double> remainder(c, 0.0);
+    int                 given = 0;
+    for (size_t k = 0; k < c; ++k) {
+        const double ideal = spare * span[k] / total;
+        extra[k]           = (int)std::floor(ideal);
+        remainder[k]       = ideal - extra[k];
+        given += extra[k];
+    }
+    // largest remainder method so the counts sum to exactly `spare`
+    for (; given < spare; ++given) {
+        size_t best = std::max_element(remainder.begin(), remainder.end()) - remainder.begin();
+        extra[best]++;
+        remainder[best] = -1;
+    }
+
+    for (size_t k = 0; k < c; ++k) {
+        out.push_back(at(corners[k]));
+        for (int j = 1; j <= extra[k]; ++j)
+            out.push_back(at(corners[k] + span[k] * j / (extra[k] + 1)));
+    }
+
     return out;
 }
 
@@ -377,8 +517,8 @@ SMorphOutline SvgOutline::extract(const std::string& svg, int samples) {
     if (normalized.size() != static_cast<size_t>(samples))
         return result;
 
-    // Consistent orientation and starting point keep the interpolation from
-    // twisting between unrelated shapes.
+    // Consistent orientation and a deterministic starting point. The actual
+    // pairing between two outlines is refined per pair by SvgOutline::align().
     if (area(normalized) < 0)
         std::reverse(normalized.begin(), normalized.end());
 
@@ -405,16 +545,51 @@ SMorphOutline SvgOutline::extract(const std::string& svg, int samples) {
     return result;
 }
 
-SMorphOutline SvgOutline::interpolate(const SMorphOutline& from, const SMorphOutline& to, double t) {
-    SMorphOutline out;
-    if (!from.valid || !to.valid || from.points.size() != to.points.size())
-        return to.valid ? to : from;
+void SvgOutline::interpolateInto(const SMorphOutline& from, const SMorphOutline& to, double t, SMorphOutline& out) {
+    if (!from.valid || !to.valid || from.points.size() != to.points.size()) {
+        out = to.valid ? to : from;
+        return;
+    }
 
-    out.points.reserve(to.points.size());
-    for (size_t i = 0; i < to.points.size(); ++i)
-        out.points.emplace_back(from.points[i].x + (to.points[i].x - from.points[i].x) * t,
-                                from.points[i].y + (to.points[i].y - from.points[i].y) * t);
+    out.points.resize(to.points.size()); // no reallocation once it has the right size
+    for (size_t i = 0; i < to.points.size(); ++i) {
+        out.points[i].x = from.points[i].x + (to.points[i].x - from.points[i].x) * t;
+        out.points[i].y = from.points[i].y + (to.points[i].y - from.points[i].y) * t;
+    }
     out.hotspot = {from.hotspot.x + (to.hotspot.x - from.hotspot.x) * t, from.hotspot.y + (to.hotspot.y - from.hotspot.y) * t};
     out.valid   = true;
+}
+
+SMorphOutline SvgOutline::interpolate(const SMorphOutline& from, const SMorphOutline& to, double t) {
+    SMorphOutline out;
+    interpolateInto(from, to, t, out);
     return out;
+}
+
+void SvgOutline::align(const SMorphOutline& ref, SMorphOutline& moving) {
+    const size_t n = ref.points.size();
+    if (!ref.valid || !moving.valid || moving.points.size() != n || n < 3)
+        return;
+
+    // Both outlines share orientation (enforced in extract()), so only the
+    // cyclic starting vertex is free. Pick the shift where the two outlines
+    // are closest overall; this is what stops unrelated shapes from twisting.
+    size_t bestShift = 0;
+    double bestCost  = std::numeric_limits<double>::infinity();
+    for (size_t shift = 0; shift < n; ++shift) {
+        double cost = 0;
+        for (size_t i = 0; i < n; ++i) {
+            const double dx = ref.points[i].x - moving.points[(shift + i) % n].x;
+            const double dy = ref.points[i].y - moving.points[(shift + i) % n].y;
+            cost += dx * dx + dy * dy;
+            if (cost >= bestCost)
+                break;
+        }
+        if (cost < bestCost) {
+            bestCost  = cost;
+            bestShift = shift;
+        }
+    }
+
+    std::rotate(moving.points.begin(), moving.points.begin() + bestShift, moving.points.end());
 }
