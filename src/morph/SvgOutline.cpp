@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cctype>
 #include <limits>
 #include <numbers>
 #include <optional>
 #include <sstream>
+#include <unordered_map>
 
 using namespace Hyprutils::Math;
 
@@ -415,105 +417,621 @@ std::vector<SPoint> resampleClosed(const std::vector<SPoint>& input, int n) {
     return out;
 }
 
-std::string attribute(const std::string& tag, const std::string& name) {
-    auto pos = tag.find(name + "=\"");
-    if (pos == std::string::npos)
-        pos = tag.find(name + "='");
-    if (pos == std::string::npos)
-        return "";
-    size_t start = tag.find('"', pos);
-    if (start == std::string::npos)
-        start = tag.find('\'', pos);
-    if (start == std::string::npos || start + 1 >= tag.size())
-        return "";
-    char   quote = tag[start];
-    size_t end   = tag.find(quote, start + 1);
-    if (end == std::string::npos)
-        return "";
-    return tag.substr(start + 1, end - start - 1);
+constexpr size_t NPOS = std::numeric_limits<size_t>::max();
+
+using TAttributes = std::unordered_map<std::string, std::string>;
+
+std::string trim(const std::string& value) {
+    size_t first = 0, last = value.size();
+    while (first < last && std::isspace(static_cast<unsigned char>(value[first])))
+        ++first;
+    while (last > first && std::isspace(static_cast<unsigned char>(value[last - 1])))
+        --last;
+    return value.substr(first, last - first);
 }
 
-std::vector<std::string> findTags(const std::string& svg, const std::string& tag) {
-    std::vector<std::string> out;
-    size_t                   pos = 0;
-    while (true) {
-        pos = svg.find("<" + tag, pos);
-        if (pos == std::string::npos)
-            break;
-        auto end = svg.find('>', pos);
+std::string lower(std::string value) {
+    for (auto& c : value)
+        if (c >= 'A' && c <= 'Z')
+            c += 'a' - 'A';
+    return value;
+}
+
+std::optional<double> parseNumber(const std::string& value) {
+    const std::string text = trim(value);
+    if (text.empty())
+        return std::nullopt;
+    char* end = nullptr;
+    double v  = std::strtod(text.c_str(), &end);
+    if (end == text.c_str() || end != text.c_str() + text.size() || !std::isfinite(v))
+        return std::nullopt;
+    return v;
+}
+
+int hexDigit(char c) {
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+std::optional<double> parseColorComponent(const std::string& component, bool alpha) {
+    const std::string text = lower(trim(component));
+    const bool        percent = !text.empty() && text.back() == '%';
+    const auto        number = parseNumber(percent ? text.substr(0, text.size() - 1) : text);
+    if (!number)
+        return std::nullopt;
+    const double divisor = alpha ? (percent ? 100.0 : 1.0) : (percent ? 100.0 : 255.0);
+    return std::clamp(*number / divisor, 0.0, 1.0);
+}
+
+std::optional<SMorphPaint> parseSolidColor(std::string value) {
+    value = lower(trim(value));
+    if (value == "black")
+        return SMorphPaint{0, 0, 0, 1};
+    if (value == "white")
+        return SMorphPaint{1, 1, 1, 1};
+    if (value == "transparent")
+        return SMorphPaint{0, 0, 0, 0};
+
+    if (!value.empty() && value.front() == '#') {
+        const size_t digits = value.size() - 1;
+        if (digits != 3 && digits != 4 && digits != 6 && digits != 8)
+            return std::nullopt;
+        for (size_t i = 1; i < value.size(); ++i)
+            if (hexDigit(value[i]) < 0)
+                return std::nullopt;
+
+        auto channel = [&](size_t i) {
+            if (digits <= 4)
+                return hexDigit(value[i + 1]) / 15.0;
+            return (hexDigit(value[i + 1]) * 16 + hexDigit(value[i + 2])) / 255.0;
+        };
+        const size_t step = digits <= 4 ? 1 : 2;
+        double       a    = digits == 4 || digits == 8 ? channel(step * 3) : 1.0;
+        return SMorphPaint{channel(0), channel(step), channel(step * 2), a};
+    }
+
+    const size_t open = value.find('(');
+    if (open == std::string::npos || value.back() != ')')
+        return std::nullopt;
+    const std::string function = trim(value.substr(0, open));
+    if (function != "rgb" && function != "rgba")
+        return std::nullopt;
+
+    std::string               componentsText = value.substr(open + 1, value.size() - open - 2);
+    std::vector<std::string> components;
+    for (auto& c : componentsText)
+        if (c == ',' || c == '/')
+            c = ' ';
+    std::istringstream ss(componentsText);
+    for (std::string component; ss >> component;)
+        components.push_back(component);
+    if (components.size() != 3 && components.size() != 4)
+        return std::nullopt;
+
+    const auto r = parseColorComponent(components[0], false);
+    const auto g = parseColorComponent(components[1], false);
+    const auto b = parseColorComponent(components[2], false);
+    const auto a = components.size() == 4 ? parseColorComponent(components[3], true) : std::optional<double>(1.0);
+    if (!r || !g || !b || !a)
+        return std::nullopt;
+    return SMorphPaint{*r, *g, *b, *a};
+}
+
+struct SSvgPaint {
+    SMorphPaint color;
+    bool        none      = false;
+    bool        supported = true;
+};
+
+SSvgPaint nonePaint() {
+    return {{1, 1, 1, 0}, true, true};
+}
+
+SSvgPaint parsePaint(const std::string& value, const std::optional<SMorphPaint>& currentColor) {
+    const std::string text = lower(trim(value));
+    if (text == "none")
+        return nonePaint();
+    if (text == "currentcolor")
+        return currentColor ? SSvgPaint{*currentColor, false, true} : SSvgPaint{{0, 0, 0, 1}, false, false};
+    if (auto color = parseSolidColor(text))
+        return SSvgPaint{*color, false, true};
+    return SSvgPaint{{0, 0, 0, 1}, false, false};
+}
+
+std::optional<double> parseOpacity(const std::string& value) {
+    const std::string text = lower(trim(value));
+    const bool        percent = !text.empty() && text.back() == '%';
+    const auto        number = parseNumber(percent ? text.substr(0, text.size() - 1) : text);
+    if (!number)
+        return std::nullopt;
+    return std::clamp(*number / (percent ? 100.0 : 1.0), 0.0, 1.0);
+}
+
+std::optional<double> parseStrokeWidth(const std::string& value, double viewBoxWidth) {
+    std::string text = lower(trim(value));
+    double     scale = 1.0;
+    if (!text.empty() && text.back() == '%') {
+        scale = viewBoxWidth / 100.0;
+        text.pop_back();
+    } else if (text.size() >= 2 && text.substr(text.size() - 2) == "px") {
+        text.resize(text.size() - 2);
+    }
+    const auto number = parseNumber(text);
+    if (!number || *number < 0)
+        return std::nullopt;
+    return *number * scale;
+}
+
+struct SSvgNode {
+    std::string name;
+    TAttributes attributes;
+    TAttributes inlineStyle;
+    size_t      parent = NPOS;
+};
+
+TAttributes parseInlineStyle(const std::string& style) {
+    TAttributes out;
+    size_t      start = 0;
+    while (start <= style.size()) {
+        const size_t     end         = style.find(';', start);
+        const std::string declaration = style.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        const size_t     colon       = declaration.find(':');
+        if (colon != std::string::npos) {
+            std::string       name  = lower(trim(declaration.substr(0, colon)));
+            std::string       value = trim(declaration.substr(colon + 1));
+            const std::string lowered = lower(value);
+            if (lowered.size() >= 9 && lowered.compare(lowered.size() - 9, 9, "!important") == 0)
+                value = trim(value.substr(0, value.size() - 9));
+            if (!name.empty())
+                out[name] = value;
+        }
         if (end == std::string::npos)
             break;
-        out.push_back(svg.substr(pos, end - pos + 1));
-        pos = end + 1;
+        start = end + 1;
     }
     return out;
+}
+
+TAttributes parseAttributes(const std::string& text) {
+    TAttributes out;
+    size_t      pos = 0;
+    while (pos < text.size()) {
+        while (pos < text.size() && (std::isspace(static_cast<unsigned char>(text[pos])) || text[pos] == '/'))
+            ++pos;
+        const size_t start = pos;
+        while (pos < text.size() && !std::isspace(static_cast<unsigned char>(text[pos])) && text[pos] != '=' && text[pos] != '/')
+            ++pos;
+        if (pos == start)
+            break;
+        const std::string name = lower(text.substr(start, pos - start));
+        while (pos < text.size() && std::isspace(static_cast<unsigned char>(text[pos])))
+            ++pos;
+        std::string value;
+        if (pos < text.size() && text[pos] == '=') {
+            ++pos;
+            while (pos < text.size() && std::isspace(static_cast<unsigned char>(text[pos])))
+                ++pos;
+            if (pos < text.size() && (text[pos] == '"' || text[pos] == '\'')) {
+                const char   quote = text[pos++];
+                const size_t end   = text.find(quote, pos);
+                if (end == std::string::npos)
+                    break;
+                value = text.substr(pos, end - pos);
+                pos   = end + 1;
+            } else {
+                const size_t valueStart = pos;
+                while (pos < text.size() && !std::isspace(static_cast<unsigned char>(text[pos])))
+                    ++pos;
+                value = text.substr(valueStart, pos - valueStart);
+            }
+        }
+        out[name] = value;
+    }
+    return out;
+}
+
+size_t tagEnd(const std::string& svg, size_t start) {
+    char quote = 0;
+    for (size_t i = start; i < svg.size(); ++i) {
+        if (quote) {
+            if (svg[i] == quote)
+                quote = 0;
+        } else if (svg[i] == '"' || svg[i] == '\'') {
+            quote = svg[i];
+        } else if (svg[i] == '>') {
+            return i;
+        }
+    }
+    return std::string::npos;
+}
+
+std::vector<SSvgNode> parseSvg(const std::string& svg) {
+    std::vector<SSvgNode> nodes;
+    std::vector<size_t>   stack;
+    size_t                pos = 0;
+    while ((pos = svg.find('<', pos)) != std::string::npos) {
+        if (svg.compare(pos, 4, "<!--") == 0) {
+            const size_t end = svg.find("-->", pos + 4);
+            if (end == std::string::npos)
+                break;
+            pos = end + 3;
+            continue;
+        }
+        if (svg.compare(pos, 9, "<![CDATA[") == 0) {
+            const size_t end = svg.find("]]>", pos + 9);
+            if (end == std::string::npos)
+                break;
+            pos = end + 3;
+            continue;
+        }
+        if (pos + 1 >= svg.size())
+            break;
+        if (svg[pos + 1] == '?' || svg[pos + 1] == '!') {
+            const size_t end = svg.find('>', pos + 2);
+            if (end == std::string::npos)
+                break;
+            pos = end + 1;
+            continue;
+        }
+
+        const size_t end = tagEnd(svg, pos + 1);
+        if (end == std::string::npos)
+            break;
+        if (svg[pos + 1] == '/') {
+            const std::string name = lower(trim(svg.substr(pos + 2, end - pos - 2)));
+            for (size_t i = stack.size(); i > 0; --i) {
+                if (nodes[stack[i - 1]].name == name) {
+                    stack.resize(i - 1);
+                    break;
+                }
+            }
+            pos = end + 1;
+            continue;
+        }
+
+        std::string body = svg.substr(pos + 1, end - pos - 1);
+        while (!body.empty() && std::isspace(static_cast<unsigned char>(body.back())))
+            body.pop_back();
+        const bool selfClosing = !body.empty() && body.back() == '/';
+        if (selfClosing)
+            body.pop_back();
+        size_t nameEnd = 0;
+        while (nameEnd < body.size() && !std::isspace(static_cast<unsigned char>(body[nameEnd])) && body[nameEnd] != '/')
+            ++nameEnd;
+        const std::string name = lower(body.substr(0, nameEnd));
+        if (!name.empty()) {
+            SSvgNode node;
+            node.name       = name;
+            node.parent     = stack.empty() ? NPOS : stack.back();
+            node.attributes = parseAttributes(body.substr(nameEnd));
+            if (auto style = node.attributes.find("style"); style != node.attributes.end())
+                node.inlineStyle = parseInlineStyle(style->second);
+            nodes.push_back(std::move(node));
+            if (!selfClosing)
+                stack.push_back(nodes.size() - 1);
+        }
+        pos = end + 1;
+    }
+    return nodes;
+}
+
+struct SSvgStyle {
+    SSvgPaint   fill{SMorphPaint{0, 0, 0, 1}, false, true};
+    SSvgPaint   stroke = nonePaint();
+    double      strokeWidth   = 1.0;
+    double      opacity       = 1.0;
+    double      fillOpacity   = 1.0;
+    double      strokeOpacity = 1.0;
+    SMorphPaint currentColor{0, 0, 0, 1};
+    bool        display        = true;
+    bool        visibility     = true;
+    bool        filtered       = false;
+    bool        definitions    = false;
+    bool        widthSupported = true;
+};
+
+bool excludedContainer(const std::string& name) {
+    return name == "defs" || name == "clippath" || name == "mask" || name == "pattern" || name == "marker" || name == "symbol" || name == "metadata" || name == "title" ||
+           name == "desc";
+}
+
+const std::string* declaration(const SSvgNode& node, const std::string& name) {
+    if (auto style = node.inlineStyle.find(name); style != node.inlineStyle.end())
+        return &style->second;
+    if (auto attribute = node.attributes.find(name); attribute != node.attributes.end())
+        return &attribute->second;
+    return nullptr;
+}
+
+void applyStyle(const SSvgNode& node, SSvgStyle& style, double viewBoxWidth) {
+    style.definitions = style.definitions || excludedContainer(node.name);
+    if (auto hidden = node.attributes.find("hidden"); hidden != node.attributes.end() && lower(trim(hidden->second)) != "false")
+        style.display = false;
+
+    if (auto value = declaration(node, "display"); value && lower(trim(*value)) == "none")
+        style.display = false;
+    if (auto value = declaration(node, "visibility"); value) {
+        const std::string text = lower(trim(*value));
+        if (text == "hidden" || text == "collapse")
+            style.visibility = false;
+        else if (text == "visible")
+            style.visibility = true;
+    }
+    if (auto value = declaration(node, "filter"); value) {
+        const std::string text = lower(trim(*value));
+        if (!text.empty() && text != "none")
+            style.filtered = true;
+    }
+    if (auto value = declaration(node, "opacity"); value) {
+        const std::string text = lower(trim(*value));
+        if (text != "inherit" && text != "initial" && text != "unset") {
+            if (auto opacity = parseOpacity(text))
+                style.opacity *= *opacity;
+        }
+    }
+    if (auto value = declaration(node, "fill-opacity"); value) {
+        const std::string text = lower(trim(*value));
+        if (text == "initial")
+            style.fillOpacity = 1.0;
+        else if (text != "inherit" && text != "unset") {
+            if (auto opacity = parseOpacity(text))
+                style.fillOpacity = *opacity;
+        }
+    }
+    if (auto value = declaration(node, "stroke-opacity"); value) {
+        const std::string text = lower(trim(*value));
+        if (text == "initial")
+            style.strokeOpacity = 1.0;
+        else if (text != "inherit" && text != "unset") {
+            if (auto opacity = parseOpacity(text))
+                style.strokeOpacity = *opacity;
+        }
+    }
+    if (auto value = declaration(node, "color"); value) {
+        const std::string text = lower(trim(*value));
+        if (text == "initial")
+            style.currentColor = {0, 0, 0, 1};
+        else if (text != "inherit" && text != "unset") {
+            if (auto color = parseSolidColor(text))
+                style.currentColor = *color;
+        }
+    }
+    if (auto value = declaration(node, "fill"); value) {
+        const std::string text = lower(trim(*value));
+        if (text == "initial")
+            style.fill = SSvgPaint{SMorphPaint{0, 0, 0, 1}, false, true};
+        else if (text != "inherit" && text != "unset")
+            style.fill = parsePaint(text, style.currentColor);
+    }
+    if (auto value = declaration(node, "stroke"); value) {
+        const std::string text = lower(trim(*value));
+        if (text == "initial")
+            style.stroke = nonePaint();
+        else if (text != "inherit" && text != "unset")
+            style.stroke = parsePaint(text, style.currentColor);
+    }
+    if (auto value = declaration(node, "stroke-width"); value) {
+        const std::string text = lower(trim(*value));
+        if (text == "initial") {
+            style.strokeWidth    = 1.0;
+            style.widthSupported = true;
+        } else if (text != "inherit" && text != "unset") {
+            if (auto width = parseStrokeWidth(text, viewBoxWidth))
+                style.strokeWidth = *width;
+            else
+                style.widthSupported = false;
+        }
+    }
+}
+
+std::vector<SSvgStyle> computeStyles(const std::vector<SSvgNode>& nodes, double viewBoxWidth) {
+    std::vector<SSvgStyle> styles(nodes.size());
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        if (nodes[i].parent != NPOS)
+            styles[i] = styles[nodes[i].parent];
+        applyStyle(nodes[i], styles[i], viewBoxWidth);
+    }
+    return styles;
+}
+
+SMorphStyle resolvedStyle(const SSvgStyle& style, double viewBoxWidth) {
+    SMorphStyle out;
+    out.fill        = style.fill.color;
+    out.fill.a     *= style.fillOpacity;
+    out.stroke      = style.stroke.color;
+    out.stroke.a   *= style.strokeOpacity;
+    out.strokeWidth = style.strokeWidth / viewBoxWidth;
+    out.opacity     = style.opacity;
+    return out;
+}
+
+bool isDescendant(const std::vector<SSvgNode>& nodes, size_t node, size_t ancestor) {
+    for (size_t i = node; i != NPOS; i = nodes[i].parent) {
+        if (i == ancestor)
+            return true;
+    }
+    return false;
+}
+
+struct SCandidate {
+    size_t             node = NPOS;
+    std::vector<SPoint> silhouette;
+    double             area = 0;
+    SMorphStyle        style;
+    bool               filled     = false;
+    bool               stroked    = false;
+    bool               fillNone   = false;
+    bool               supported  = false;
+};
+
+bool sameSilhouette(const std::vector<SPoint>& a, const std::vector<SPoint>& b) {
+    if (a.size() != b.size())
+        return false;
+    std::vector<size_t> aOrder(a.size()), bOrder(b.size());
+    for (size_t i = 0; i < a.size(); ++i) {
+        aOrder[i] = i;
+        bOrder[i] = i;
+    }
+    auto compare = [](const std::vector<SPoint>& points, size_t lhs, size_t rhs) {
+        if (points[lhs].x != points[rhs].x)
+            return points[lhs].x < points[rhs].x;
+        return points[lhs].y < points[rhs].y;
+    };
+    std::sort(aOrder.begin(), aOrder.end(), [&](size_t lhs, size_t rhs) { return compare(a, lhs, rhs); });
+    std::sort(bOrder.begin(), bOrder.end(), [&](size_t lhs, size_t rhs) { return compare(b, lhs, rhs); });
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::hypot(a[aOrder[i]].x - b[bOrder[i]].x, a[aOrder[i]].y - b[bOrder[i]].y) > 1e-6)
+            return false;
+    }
+    return true;
+}
+
+bool largerCandidate(const SCandidate& candidate, const SCandidate& best) {
+    if (candidate.area > best.area + 1e-12)
+        return true;
+    return std::abs(candidate.area - best.area) <= 1e-12 && candidate.filled && !best.filled;
+}
+
+void copyOutlineInto(const SMorphOutline& from, SMorphOutline& out) {
+    if (&from == &out)
+        return;
+    out.points.resize(from.points.size());
+    std::copy(from.points.begin(), from.points.end(), out.points.begin());
+    out.hotspot = from.hotspot;
+    out.style   = from.style;
+    out.valid   = from.valid;
+}
+
+SMorphPaint interpolatePaint(const SMorphPaint& from, const SMorphPaint& to, double t) {
+    const double alpha = from.a + (to.a - from.a) * t;
+    if (alpha <= 0)
+        return {0, 0, 0, 0};
+    return {(from.r * from.a * (1 - t) + to.r * to.a * t) / alpha, (from.g * from.a * (1 - t) + to.g * to.a * t) / alpha,
+            (from.b * from.a * (1 - t) + to.b * to.a * t) / alpha, alpha};
+}
+
+SMorphStyle interpolateStyle(const SMorphStyle& from, const SMorphStyle& to, double t) {
+    return {interpolatePaint(from.fill, to.fill, t), interpolatePaint(from.stroke, to.stroke, t), from.strokeWidth + (to.strokeWidth - from.strokeWidth) * t,
+            from.opacity + (to.opacity - from.opacity) * t};
 }
 
 } // namespace
 
 SMorphOutline SvgOutline::extract(const std::string& svg, int samples) {
     SMorphOutline result;
+    if (samples < 3)
+        return result;
+
+    const auto nodes = parseSvg(svg);
+    const auto root  = std::find_if(nodes.begin(), nodes.end(), [](const auto& node) { return node.name == "svg"; });
+    if (root == nodes.end())
+        return result;
+    const size_t rootIndex = root - nodes.begin();
 
     double vbX = 0, vbY = 0, vbW = 0, vbH = 0;
-    auto   svgs = findTags(svg, "svg");
-    if (svgs.empty())
-        return result;
-
-    auto viewBox = attribute(svgs[0], "viewBox");
-    if (!viewBox.empty()) {
-        std::istringstream ss(viewBox);
+    if (auto viewBox = root->attributes.find("viewbox"); viewBox != root->attributes.end()) {
+        std::string text = viewBox->second;
+        for (auto& c : text)
+            if (c == ',')
+                c = ' ';
+        std::istringstream ss(text);
         ss >> vbX >> vbY >> vbW >> vbH;
     }
-    if (vbW <= 0 || vbH <= 0) {
-        vbW = std::strtod(attribute(svgs[0], "width").c_str(), nullptr);
-        vbH = std::strtod(attribute(svgs[0], "height").c_str(), nullptr);
+    if (!std::isfinite(vbW) || !std::isfinite(vbH) || vbW <= 0 || vbH <= 0) {
+        vbX = vbY = 0;
+        if (auto width = root->attributes.find("width"); width != root->attributes.end())
+            vbW = std::strtod(width->second.c_str(), nullptr);
+        if (auto height = root->attributes.find("height"); height != root->attributes.end())
+            vbH = std::strtod(height->second.c_str(), nullptr);
     }
-    if (vbW <= 0 || vbH <= 0)
+    if (!std::isfinite(vbX) || !std::isfinite(vbY) || !std::isfinite(vbW) || !std::isfinite(vbH) || vbW <= 0 || vbH <= 0)
         return result;
 
-    auto paths = findTags(svg, "path");
-    std::string bestD;
-    double      bestArea = 0;
-    for (auto& tag : paths) {
-        auto d = attribute(tag, "d");
-        if (d.empty())
+    const auto styles = computeStyles(nodes, vbW);
+    std::vector<SCandidate> candidates;
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        if (nodes[i].name != "path" || !isDescendant(nodes, i, rootIndex))
             continue;
-        // The last path with an explicit stroke is the visible silhouette in
-        // Adwaita-style themes; filtered shadow copies have no stroke.
-        auto parsed = CPathParser(d).parse();
-        double a    = 0;
-        for (auto& sub : parsed)
-            a = std::max(a, std::abs(area(sub)));
-        bool isMain = tag.find("stroke=\"white\"") != std::string::npos || tag.find("stroke='white'") != std::string::npos;
-        if ((isMain && bestArea < 1e9) || a > bestArea) {
-            bestD    = d;
-            bestArea = a;
-            if (isMain)
+        const auto& style = styles[i];
+        if (style.definitions || style.filtered || !style.display || !style.visibility || style.opacity <= 0)
+            continue;
+        const auto d = nodes[i].attributes.find("d");
+        if (d == nodes[i].attributes.end() || d->second.empty())
+            continue;
+
+        const bool fillActive = style.fillOpacity > 0 && (style.fill.supported ? !style.fill.none && style.fill.color.a > 0 : true);
+        const bool strokeActive = style.widthSupported && style.strokeWidth > 0 && style.strokeOpacity > 0 &&
+                                  (style.stroke.supported ? !style.stroke.none && style.stroke.color.a > 0 : true);
+        if (!fillActive && !strokeActive)
+            continue;
+
+        const auto subpaths = CPathParser(d->second).parse();
+        if (subpaths.empty())
+            continue;
+        std::vector<SPoint> silhouette;
+        double              maxArea = -1;
+        for (const auto& sub : subpaths) {
+            const double a = std::abs(area(sub));
+            if (a > maxArea) {
+                maxArea    = a;
+                silhouette = sub;
+            }
+        }
+        if (silhouette.size() < 3 || !std::isfinite(maxArea) || maxArea <= 1e-12)
+            continue;
+        bool finite = true;
+        for (auto& p : silhouette) {
+            p.x = (p.x - vbX) / vbW;
+            p.y = (p.y - vbY) / vbH;
+            if (!std::isfinite(p.x) || !std::isfinite(p.y)) {
+                finite = false;
                 break;
+            }
         }
+        if (!finite)
+            continue;
+
+        SCandidate candidate;
+        candidate.node       = i;
+        candidate.silhouette = std::move(silhouette);
+        candidate.area       = maxArea / vbW / vbH;
+        candidate.style      = resolvedStyle(style, vbW);
+        candidate.filled     = style.fill.supported && !style.fill.none && style.fill.color.a > 0 && style.fillOpacity > 0;
+        candidate.stroked    = style.stroke.supported && !style.stroke.none && style.stroke.color.a > 0 && style.strokeOpacity > 0 && style.widthSupported && style.strokeWidth > 0;
+        candidate.fillNone   = style.fill.supported && style.fill.none;
+        candidate.supported  = (!fillActive || style.fill.supported) && (!strokeActive || (style.stroke.supported && style.widthSupported));
+        if (!std::isfinite(candidate.area))
+            continue;
+        candidates.push_back(std::move(candidate));
     }
-    if (bestD.empty())
+    if (candidates.empty())
         return result;
 
-    auto subpaths = CPathParser(bestD).parse();
-    std::vector<SPoint> silhouette;
-    double              maxArea = -1;
-    for (auto& sub : subpaths) {
-        double a = std::abs(area(sub));
-        if (a > maxArea) {
-            maxArea    = a;
-            silhouette = sub;
-        }
+    double             largestArea = 0;
+    const SCandidate* selected    = nullptr;
+    for (const auto& candidate : candidates) {
+        largestArea = std::max(largestArea, candidate.area);
+        if (!selected || largerCandidate(candidate, *selected))
+            selected = &candidate;
     }
-    if (silhouette.size() < 3)
+    // Filled-and-stroked silhouettes are usually the crisp foreground artwork;
+    // a small accent with both paints must not displace the main body, though.
+    const SCandidate* both = nullptr;
+    for (const auto& candidate : candidates) {
+        if (candidate.filled && candidate.stroked && candidate.area + 1e-12 >= largestArea * 0.5 && (!both || largerCandidate(candidate, *both)))
+            both = &candidate;
+    }
+    if (both)
+        selected = both;
+    if (!selected->supported)
         return result;
 
-    for (auto& p : silhouette) {
-        p.x = (p.x - vbX) / vbW;
-        p.y = (p.y - vbY) / vbH;
-    }
-
-    auto normalized = resampleClosed(silhouette, samples);
+    auto normalized = resampleClosed(selected->silhouette, samples);
     if (normalized.size() != static_cast<size_t>(samples))
         return result;
 
@@ -538,6 +1056,21 @@ SMorphOutline SvgOutline::extract(const std::string& svg, int samples) {
     }
     std::rotate(normalized.begin(), normalized.begin() + start, normalized.end());
 
+    result.style = selected->style;
+    // Adwaita grab/grabbing use coincident paths for the black body and white
+    // outline. Keep the body geometry/fill and borrow the matching solid stroke.
+    if (selected->filled && !selected->stroked) {
+        for (const auto& candidate : candidates) {
+            if (candidate.node != selected->node && candidate.fillNone && candidate.stroked && candidate.supported && candidate.style.opacity <= selected->style.opacity + 1e-12 &&
+                sameSilhouette(candidate.silhouette, selected->silhouette)) {
+                result.style.stroke      = candidate.style.stroke;
+                result.style.stroke.a   *= candidate.style.opacity / selected->style.opacity;
+                result.style.strokeWidth = candidate.style.strokeWidth;
+                break;
+            }
+        }
+    }
+
     result.points.reserve(samples);
     for (auto& p : normalized)
         result.points.emplace_back(p.x, p.y);
@@ -547,7 +1080,7 @@ SMorphOutline SvgOutline::extract(const std::string& svg, int samples) {
 
 void SvgOutline::interpolateInto(const SMorphOutline& from, const SMorphOutline& to, double t, SMorphOutline& out) {
     if (!from.valid || !to.valid || from.points.size() != to.points.size()) {
-        out = to.valid ? to : from;
+        copyOutlineInto(to.valid ? to : from, out);
         return;
     }
 
@@ -557,6 +1090,24 @@ void SvgOutline::interpolateInto(const SMorphOutline& from, const SMorphOutline&
         out.points[i].y = from.points[i].y + (to.points[i].y - from.points[i].y) * t;
     }
     out.hotspot = {from.hotspot.x + (to.hotspot.x - from.hotspot.x) * t, from.hotspot.y + (to.hotspot.y - from.hotspot.y) * t};
+    out.style   = interpolateStyle(from.style, to.style, t);
+    out.valid   = true;
+}
+
+void SvgOutline::interpolateInto(const SMorphOutline& from, const SMorphOutline& to, const std::vector<double>& vertexProgress, double hotspotProgress, SMorphOutline& out) {
+    if (!from.valid || !to.valid || from.points.size() != to.points.size() || vertexProgress.size() != to.points.size()) {
+        interpolateInto(from, to, hotspotProgress, out);
+        return;
+    }
+
+    out.points.resize(to.points.size());
+    for (size_t i = 0; i < to.points.size(); ++i) {
+        const double t = vertexProgress[i];
+        out.points[i].x = from.points[i].x + (to.points[i].x - from.points[i].x) * t;
+        out.points[i].y = from.points[i].y + (to.points[i].y - from.points[i].y) * t;
+    }
+    out.hotspot = {from.hotspot.x + (to.hotspot.x - from.hotspot.x) * hotspotProgress, from.hotspot.y + (to.hotspot.y - from.hotspot.y) * hotspotProgress};
+    out.style   = interpolateStyle(from.style, to.style, hotspotProgress);
     out.valid   = true;
 }
 
@@ -564,6 +1115,44 @@ SMorphOutline SvgOutline::interpolate(const SMorphOutline& from, const SMorphOut
     SMorphOutline out;
     interpolateInto(from, to, t, out);
     return out;
+}
+
+std::vector<double> SvgOutline::staggerPhases(const SMorphOutline& target) {
+    const size_t        n = target.points.size();
+    std::vector<double> phases(n, 0.0);
+    if (n < 3)
+        return phases;
+
+    std::vector<double> lengths(n);
+    double              perimeter = 0;
+    for (size_t i = 0; i < n; ++i) {
+        lengths[i] = std::hypot(target.points[i].x - target.points[(i + 1) % n].x, target.points[i].y - target.points[(i + 1) % n].y);
+        perimeter += lengths[i];
+    }
+    if (!std::isfinite(perimeter) || perimeter <= 1e-12)
+        return phases;
+
+    size_t nearest = 0;
+    double nearestDistance = std::hypot(target.points[0].x - target.hotspot.x, target.points[0].y - target.hotspot.y);
+    for (size_t i = 1; i < n; ++i) {
+        const double distance = std::hypot(target.points[i].x - target.hotspot.x, target.points[i].y - target.hotspot.y);
+        const bool   coordinateTie =
+            distance == nearestDistance &&
+            (target.points[i].x < target.points[nearest].x || (target.points[i].x == target.points[nearest].x && target.points[i].y < target.points[nearest].y));
+        if (distance < nearestDistance || coordinateTie) {
+            nearest         = i;
+            nearestDistance = distance;
+        }
+    }
+
+    double forward = 0;
+    for (size_t offset = 0; offset < n; ++offset) {
+        const size_t i = (nearest + offset) % n;
+        if (offset > 0)
+            forward += lengths[(i + n - 1) % n];
+        phases[i] = std::clamp(std::min(forward, perimeter - forward) / (perimeter / 2.0), 0.0, 1.0);
+    }
+    return phases;
 }
 
 void SvgOutline::align(const SMorphOutline& ref, SMorphOutline& moving) {

@@ -40,6 +40,8 @@ class CConfigHandler {
     SP<CBoolValue>   c_highresEnabled;
     SP<CBoolValue>   c_morphEnabled;
     SP<CIntValue>    c_morphDuration;
+    SP<CFloatValue>  c_morphDamping;
+    SP<CIntValue>    c_morphStagger;
     SP<CIntValue>    c_highresNearest;
     SP<CStringValue> c_highresFallback;
     SP<CIntValue>    c_highresSize;

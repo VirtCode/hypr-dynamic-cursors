@@ -8,12 +8,14 @@
 #include <hyprutils/memory/UniquePtr.hpp>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #define private public
 #include <hyprland/src/pointer/PointerManager.hpp>
 #include <hyprland/src/pointer/cursor/CursorManager.hpp>
 #undef private
 
+#include "Spring.hpp"
 #include "SvgOutline.hpp"
 
 class CMorphHandler {
@@ -40,6 +42,8 @@ class CMorphHandler {
     bool getOutline(const std::string& shape, SMorphOutline& out);
     bool ensureTarget();
     void rasterize(const SMorphOutline& current);
+    void evaluate(double elapsed, SMorphOutline& out);
+    bool stopTransition(bool keepShape = false);
 
     UP<Hyprcursor::CHyprcursorManager>              manager;
     std::string                                     themeName;
@@ -49,13 +53,21 @@ class CMorphHandler {
     SMorphOutline to;
     std::string   currentShape;
 
-    // morph progress in 0..1, derived from wall-clock time so it is independent
-    // of how often (or how evenly) we are ticked
+    // Global, un-staggered spring progress. It may exceed 1 while underdamped.
     double                                value = 1.0;
+    bool                                  transitioning = false;
     std::chrono::steady_clock::time_point startedAt;
+    MorphSpring::SSpring                   spring;
+
+    // Transition parameters are frozen when a new shape is requested.
+    double durationSeconds = 0.3;
+    double damping         = 0.7;
+    double staggerSeconds  = 0.03;
 
     // reused every frame to avoid per-tick allocations
-    SMorphOutline scratch;
+    SMorphOutline        scratch;
+    std::vector<double> vertexDelays;
+    std::vector<double> vertexProgress;
     // what the current texture shows, to skip frames that would look identical
     SMorphOutline lastDrawn;
     int           lastRasterPx = 0;

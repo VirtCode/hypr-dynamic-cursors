@@ -1,4 +1,5 @@
 #include <any>    // IWYU pragma: keep
+#include <array>
 #include <chrono> // IWYU pragma: keep
 #include <ranges> // IWYU pragma: keep
 #define private public
@@ -92,10 +93,6 @@ CDynamicCursors::~CDynamicCursors() {
         Pointer::mgr()->unlockSoftwareAll();
         zoomSoftware = false;
     }
-    if (morphSoftware) {
-        Pointer::mgr()->unlockSoftwareAll();
-        morphSoftware = false;
-    }
 }
 
 /*
@@ -108,7 +105,12 @@ void CDynamicCursors::renderSoftware(Pointer::CPointerManager* pointers, Render:
         return;
 
     auto state = pointers->stateFor(pMonitor);
-    auto zoom  = resultShown.scale;
+    if (!state)
+        return;
+
+    auto& image      = pointers->cursorImageForMonitor(pMonitor);
+    auto  zoom       = resultShown.scale;
+    auto  logicalSize = image.logicalSize();
 
     if (!state->hardwareFailed && state->softwareLocks == 0 && !screencopy) {
         if (pointers->m_currentCursorImage.surface)
@@ -124,28 +126,31 @@ void CDynamicCursors::renderSoftware(Pointer::CPointerManager* pointers, Render:
         return;
 
     auto box = state->box.copy();
+    box.w   = logicalSize.x;
+    box.h   = logicalSize.y;
     if (overridePos.has_value()) {
         box.x = overridePos->x;
         box.y = overridePos->y;
 
-        box.translate(-pointers->m_currentCursorImage.hotspot);
+        box.translate(-image.hotspot);
     }
 
-    auto texture   = pointers->getCurrentCursorTexture();
-    bool nearest   = false;
-    bool usingMorph = morph.active();
+    auto texture        = pointers->cursorTextureForImage(image);
+    bool nearest        = false;
+    bool usingMorph     = morph.active();
+    auto  logicalHotspot = image.hotspot * zoom;
 
     if (zoom > 1 || usingMorph) {
         // this first has to undo the hotspot transform from getCursorBoxGlobal
-        box.x += pointers->m_currentCursorImage.hotspot.x;
-        box.y += pointers->m_currentCursorImage.hotspot.y;
+        box.x += image.hotspot.x;
+        box.y += image.hotspot.y;
 
         if (usingMorph) {
             // a freshly rasterized morph frame replaces the theme texture
-            texture       = morph.getTexture();
-            const auto hs = morph.getHotspot(); // already normalized to the texture
-            box.x -= hs.x * pointers->m_currentCursorImage.size.x * zoom;
-            box.y -= hs.y * pointers->m_currentCursorImage.size.y * zoom;
+            texture        = morph.getTexture();
+            logicalHotspot = morph.getHotspot() * logicalSize * zoom;
+            box.x -= logicalHotspot.x;
+            box.y -= logicalHotspot.y;
         } else {
             auto high = highres.getTexture();
 
@@ -154,15 +159,16 @@ void CDynamicCursors::renderSoftware(Pointer::CPointerManager* pointers, Render:
                 auto buf = highres.getBuffer();
 
                 // we calculate a more accurate hotspot location if we have bigger shapes
-                box.x -= (buf->m_hotspot.x / buf->size.x) * pointers->m_currentCursorImage.size.x * zoom;
-                box.y -= (buf->m_hotspot.y / buf->size.y) * pointers->m_currentCursorImage.size.y * zoom;
+                logicalHotspot = Vector2D{buf->m_hotspot.x / buf->size.x, buf->m_hotspot.y / buf->size.y} * logicalSize * zoom;
+                box.x -= logicalHotspot.x;
+                box.y -= logicalHotspot.y;
 
                 // only use nearest-neighbour if magnifying over size
-                nearest = CONFIG(highresNearest) == 2 && pointers->m_currentCursorImage.size.x * zoom > buf->size.x;
+                nearest = CONFIG(highresNearest) == 2 && logicalSize.x * zoom > buf->size.x;
 
             } else {
-                box.x -= pointers->m_currentCursorImage.hotspot.x * zoom;
-                box.y -= pointers->m_currentCursorImage.hotspot.y * zoom;
+                box.x -= image.hotspot.x * zoom;
+                box.y -= image.hotspot.y * zoom;
 
                 nearest = CONFIG(highresNearest);
             }
@@ -189,12 +195,21 @@ void CDynamicCursors::renderSoftware(Pointer::CPointerManager* pointers, Render:
     data.tex = texture;
     data.box = box;
 
-    data.hotspot          = pointers->m_currentCursorImage.hotspot * state->monitor->m_scale * zoom;
+    data.hotspot          = logicalHotspot * pMonitor->m_scale;
     data.nearest          = nearest;
     data.stretchAngle     = resultShown.stretch.angle;
     data.stretchMagnitude = resultShown.stretch.magnitude;
 
     g_pHyprRenderer->addPassElement(ctx, makeUnique<CCursorPassElement>(std::move(data)));
+
+    if (!screencopy) {
+        const auto localPos  = pointers->m_pointerPos - pMonitor->m_position;
+        const auto size      = logicalSize * zoom;
+        const auto diagonal  = size.size();
+        const auto padding   = Vector2D{diagonal, diagonal};
+        state->swRenderedBox = CBox{localPos, size + padding * 2}.translate(-(logicalHotspot + padding));
+        state->swRendered    = true;
+    }
 
     if (pointers->m_currentCursorImage.surface)
         pointers->m_currentCursorImage.surface->resource()->frame(now);
@@ -205,26 +220,77 @@ This function implements damaging the screen such that the software cursor is dr
 It is largely identical to hyprlands implementation, but expands the damage region, to accommodate various rotations.
 */
 void CDynamicCursors::damageSoftware(Pointer::CPointerManager* pointers) {
-
-    // we damage a padding of the diagonal around the hotspot, to accommodate for all possible hotspots and rotations
-    auto     zoom     = resultShown.scale;
-    Vector2D size     = pointers->m_currentCursorImage.size / pointers->m_currentCursorImage.scale * zoom;
-    int      diagonal = size.size();
-    Vector2D padding  = {diagonal, diagonal};
-
-    CBox b = CBox{pointers->m_pointerPos, size + (padding * 2)}.translate(-(pointers->m_currentCursorImage.hotspot * zoom + padding));
-
-    static auto PNOHW = CConfigValue<Config::INTEGER>("cursor:no_hardware_cursors");
-
-    for (auto& mw : pointers->m_monitorStates) {
-        if (mw->monitor.expired())
+    for (auto& state : pointers->m_monitorStates) {
+        if (state->monitor.expired())
             continue;
 
-        if ((mw->softwareLocks > 0 || mw->hardwareFailed || *PNOHW) && b.overlaps({mw->monitor->m_position, mw->monitor->m_size})) {
-            g_pHyprRenderer->damageBox(b, mw->monitor->shouldSkipScheduleFrameOnMouseEvent());
-            break;
+        if (state->softwareLocks > 0 || state->hardwareFailed || state->monitor->shouldUseSoftwareCursors()) {
+            CBox box = state->swRendered ? state->swRenderedBox : state->box;
+            if (!state->swRendered) {
+                const auto padding = std::max(box.w, box.h);
+                box.x -= padding;
+                box.y -= padding;
+                box.w += padding * 2;
+                box.h += padding * 2;
+            }
+            g_pHyprRenderer->damageBox(box, state->monitor->shouldSkipScheduleFrameOnMouseEvent());
         }
     }
+}
+
+CDynamicCursors::SHardwareCursorLayout CDynamicCursors::hardwareCursorLayout(Pointer::CPointerManager* pointers, SP<Pointer::CPointerManager::SMonitorPointerState> state) {
+    SHardwareCursorLayout layout;
+    if (!state || state->monitor.expired() || !state->monitor->m_output)
+        return layout;
+
+    auto& image      = pointers->cursorImageForMonitor(state->monitor.lock());
+    auto  zoom       = resultShown.scale;
+    layout.outputSize = (image.logicalSize() * state->monitor->m_scale * zoom).round();
+
+    if (morph.active())
+        layout.outputHotspot = morph.getHotspot() * layout.outputSize;
+    else
+        layout.outputHotspot = image.hotspot * state->monitor->m_scale * zoom;
+
+    CBox   box{{}, layout.outputSize};
+    Mat3x3 transform = toTransform(box, resultShown.rotation, layout.outputHotspot, resultShown.stretch.angle, resultShown.stretch.magnitude);
+    const auto matrix = transform.getMatrix();
+
+    auto transformPoint = [&](const Vector2D& point) {
+        return Vector2D{matrix[0] * point.x + matrix[1] * point.y + matrix[2], matrix[3] * point.x + matrix[4] * point.y + matrix[5]};
+    };
+
+    Vector2D min = transformPoint({0, 0});
+    Vector2D max = min;
+    for (const auto& corner : std::array<Vector2D, 4>{{{0.0, layout.outputSize.y}, {layout.outputSize.x, 0.0}, layout.outputSize}}) {
+        const auto point = transformPoint(corner);
+        min.x = std::min(min.x, point.x);
+        min.y = std::min(min.y, point.y);
+        max.x = std::max(max.x, point.x);
+        max.y = std::max(max.y, point.y);
+    }
+
+    constexpr double MARGIN = 2.0;
+    const Vector2D  required{(max.x - min.x) + MARGIN * 2, (max.y - min.y) + MARGIN * 2};
+    const auto      planeLimit = state->monitor->m_output->cursorPlaneSize();
+
+    if (planeLimit == Vector2D{-1, -1}) {
+        const double side = std::max({16.0, required.x, required.y});
+        layout.canvasSize = {std::ceil(side), std::ceil(side)};
+    } else {
+        const double side = std::min(planeLimit.x, planeLimit.y);
+        if (side < 16.0)
+            return layout;
+        layout.canvasSize = {side, side};
+    }
+
+    if (required.x > layout.canvasSize.x || required.y > layout.canvasSize.y)
+        return layout;
+
+    layout.offset       = (layout.canvasSize - (max - min)) * 0.5 - min;
+    layout.planeHotspot = transformPoint(layout.outputHotspot) + layout.offset;
+    layout.valid        = true;
+    return layout;
 }
 
 /*
@@ -236,29 +302,20 @@ SP<Aquamarine::IBuffer> CDynamicCursors::renderHardware(Pointer::CPointerManager
     if (g_pHyprRenderer->context().active())
         return nullptr;
 
-    auto output = state->monitor->m_output;
-
-    auto maxSize = output->cursorPlaneSize();
-    auto zoom    = resultShown.scale;
-
-    auto cursorSize     = pointers->m_currentCursorImage.size * zoom;
-    int  cursorDiagonal = cursorSize.size();
-    auto cursorPadding  = Vector2D{cursorDiagonal, cursorDiagonal};
-    auto targetSize     = cursorSize + cursorPadding * 2;
-
-    if (maxSize == Vector2D{})
+    if (morph.active())
+        texture = morph.getTexture();
+    if (!texture)
         return nullptr;
 
-    if (maxSize != Vector2D{-1, -1}) {
-        if (targetSize.x > maxSize.x || targetSize.y > maxSize.y) {
-            LOG(Log::TRACE, "hardware cursor too big! {} > {}", pointers->m_currentCursorImage.size, maxSize);
-            return nullptr;
-        }
-    } else {
-        maxSize = targetSize;
-        if (maxSize.x < 16 || maxSize.y < 16)
-            maxSize = {16, 16}; // fix some annoying crashes in nest
+    const auto layout = hardwareCursorLayout(pointers, state);
+    if (!layout.valid) {
+        LOG(Log::TRACE, "hardware cursor does not fit the cursor plane");
+        return nullptr;
     }
+
+    auto output  = state->monitor->m_output;
+    auto maxSize = layout.canvasSize;
+    auto zoom    = resultShown.scale;
 
     if (!state->monitor->m_cursorSwapchain || maxSize != state->monitor->m_cursorSwapchain->currentOptions().size ||
         state->monitor->m_cursorSwapchain->currentOptions().length != 3) {
@@ -303,8 +360,6 @@ SP<Aquamarine::IBuffer> CDynamicCursors::renderHardware(Pointer::CPointerManager
         return nullptr;
     }
 
-    CRegion damage = {0, 0, INT16_MAX, INT16_MAX};
-
     auto RBO = g_pHyprRenderer->getOrCreateRenderbuffer(buf, state->monitor->m_cursorSwapchain->currentOptions().format);
 
     // we just fail if we cannot create a render buffer, this will force hl to render software cursors, which we support
@@ -320,6 +375,12 @@ SP<Aquamarine::IBuffer> CDynamicCursors::renderHardware(Pointer::CPointerManager
     if (!g_pHyprRenderer->beginFullFakeRender(state->monitor.lock(), damageRegion, RBO->getFB()))
         return nullptr;
 
+    bool finishing = false;
+    Hyprutils::Utils::CScopeGuard cleanup([&] {
+        if (!finishing)
+            g_pHyprRenderer->abortRender();
+    });
+
     auto& ctx         = g_pHyprRenderer->context();
     ctx.m_data.fbSize = FB->m_size;
     g_pHyprRenderer->setProjectionType(ctx, Render::RPT_FB);
@@ -331,13 +392,18 @@ SP<Aquamarine::IBuffer> CDynamicCursors::renderHardware(Pointer::CPointerManager
     else
         g_pHyprRenderer->draw(ctx, CClearPassElement::SClearData{{0.F, 0.F, 0.F, 0.F}});
 
-    CBox   xbox      = {cursorPadding, Vector2D{Pointer::mgr()->m_currentCursorImage.size / Pointer::mgr()->m_currentCursorImage.scale * state->monitor->m_scale * zoom}.round()};
-    Mat3x3 transform = toTransform(xbox, resultShown.rotation, Pointer::mgr()->m_currentCursorImage.hotspot * state->monitor->m_scale * zoom, resultShown.stretch.angle,
-                                   resultShown.stretch.magnitude);
+    CBox   xbox      = {layout.offset, layout.outputSize};
+    Mat3x3 transform = toTransform(xbox, resultShown.rotation, layout.outputHotspot + layout.offset, resultShown.stretch.angle, resultShown.stretch.magnitude);
 
     drawCursor(ctx, transform, texture, xbox, damageRegion, zoom > 1 && CONFIG(highresNearest));
 
+    finishing = true;
     g_pHyprRenderer->endRender();
+
+    if (morph.active() && !morphHardwareLogged) {
+        LOG(Log::INFO, "[dynamic-cursors] rendering morph frames on the hardware cursor plane");
+        morphHardwareLogged = true;
+    }
 
     return buf;
 }
@@ -350,14 +416,21 @@ bool CDynamicCursors::setHardware(Pointer::CPointerManager* pointers, SP<Pointer
     if (!(state->monitor->m_output->getBackend()->capabilities() & Aquamarine::IBackendImplementation::eBackendCapabilities::AQ_BACKEND_CAPABILITY_POINTER))
         return false;
 
+    if (!buf) {
+        const auto cleared = state->monitor->m_output->setCursor(nullptr, {});
+        if (cleared)
+            state->cursorFrontBuffer = nullptr;
+        return cleared;
+    }
+
     if (!state->monitor->m_cursorSwapchain)
         return false;
 
-    // we need to transform the hotspot manually as we need to indent it by the padding
-    int      diagonal = pointers->m_currentCursorImage.size.size();
-    Vector2D padding  = {diagonal, diagonal};
+    const auto layout = hardwareCursorLayout(pointers, state);
+    if (!layout.valid)
+        return false;
 
-    const auto HOTSPOT = CBox{((pointers->m_currentCursorImage.hotspot * state->monitor->m_scale) + padding) * resultShown.scale, {0, 0}}
+    const auto HOTSPOT = CBox{layout.planeHotspot, {0, 0}}
                              .transform(Math::wlTransformToHyprutils(Math::invertTransform(state->monitor->m_transform)),
                                         state->monitor->m_cursorSwapchain->currentOptions().size.x, state->monitor->m_cursorSwapchain->currentOptions().size.y)
                              .pos();
@@ -444,13 +517,6 @@ void CDynamicCursors::setShape(const std::string& shape) {
         g_pConfigHandler->m_shapeRules->activate(shape);
     highres.loadShape(shape);
     morph.onShape(shape);
-
-    // morph frames are drawn by our software pass, so force software cursors
-    // for the duration of the transition
-    if (morph.pending() && !morphSoftware && Pointer::mgr()) {
-        Pointer::mgr()->lockSoftwareAll();
-        morphSoftware = true;
-    }
 }
 
 void CDynamicCursors::unsetShape() {
@@ -466,20 +532,14 @@ Handle cursor tick events.
 */
 void CDynamicCursors::debugMorphShape(const std::string& shape) {
     morph.onShape(shape);
-    if (morph.pending() && !morphSoftware && Pointer::mgr()) {
-        Pointer::mgr()->lockSoftwareAll();
-        morphSoftware = true;
+    if (Pointer::mgr()) {
+        Pointer::mgr()->updateCursorBackend();
+        Pointer::mgr()->damageIfSoftware();
     }
 }
 
 void CDynamicCursors::onTick(Pointer::CPointerManager* pointers) {
     morph.onTick(pointers, resultShown.scale);
-
-    if (morphSoftware && !morph.pending() && !morph.active()) {
-        Pointer::mgr()->unlockSoftwareAll();
-        morphSoftware = false;
-    }
-
     calculate(TICK);
 }
 
@@ -557,6 +617,7 @@ void CDynamicCursors::calculate(EModeUpdate type) {
 
         // damage software and change hardware cursor shape
         Pointer::mgr()->damageIfSoftware();
+        Pointer::mgr()->updateCursorBackend();
 
         bool entered = false;
 
@@ -569,10 +630,6 @@ void CDynamicCursors::calculate(EModeUpdate type) {
 
             if (state->entered)
                 entered = true;
-            if (state->hardwareFailed || !state->entered)
-                continue;
-
-            Pointer::mgr()->attemptHardwareCursor(state);
         }
 
         // there should always be one monitor entered

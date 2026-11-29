@@ -68,8 +68,19 @@ class CDynamicCursors {
 
     // vector shape morphing
     CMorphHandler       morph;
-    bool                morphSoftware = false;
     SP<CEventLoopTimer> morphTestTimer;
+    bool                morphHardwareLogged = false;
+
+    struct SHardwareCursorLayout {
+        Vector2D canvasSize;
+        Vector2D offset;
+        Vector2D outputSize;
+        Vector2D outputHotspot;
+        Vector2D planeHotspot;
+        bool     valid = false;
+    };
+
+    SHardwareCursorLayout hardwareCursorLayout(Pointer::CPointerManager* pointers, SP<Pointer::CPointerManager::SMonitorPointerState> state);
 
     // modes
     CModeRotate  rotate;

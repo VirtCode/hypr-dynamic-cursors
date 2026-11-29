@@ -44,6 +44,8 @@ CConfigHandler::CConfigHandler() {
     c_highresEnabled  = conf(NS("hyprcursor:enabled"),     true,                   "enable dedicated hyprcursor support");
     c_morphEnabled    = conf(NS("morph:enabled"),          false,                  "morph between server-side cursor shapes using SVG outlines");
     c_morphDuration   = conf(NS("morph:duration"),         300,                    "morph duration in milliseconds");
+    c_morphDamping    = conf(NS("morph:damping"),          0.7f,                   "morph damping factor; 1.0 is critical damping, lower values are bouncy");
+    c_morphStagger    = conf(NS("morph:stagger"),          30,                     "maximum per-vertex morph delay in milliseconds");
     c_highresNearest  = conf(NS("hyprcursor:nearest"),     1,                      "use nearest-neighbour scaling when magnifying beyond texture size");
     c_highresFallback = conf(NS("hyprcursor:fallback"),    "clientside",           "shape to use when clientside cursors are being magnified");
     c_highresSize     = conf(NS("hyprcursor:resolution"),  -1,                     "resolution in pixels to load the magnified shapes at");

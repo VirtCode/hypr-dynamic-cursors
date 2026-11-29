@@ -249,6 +249,25 @@ hl.config { plugin = { dynamic_cursors = {
         ipc = false,
     },
 
+    -- morph between server-side cursor shapes using SVG outlines
+    -- uses the hardware cursor plane automatically when supported, with a software fallback
+    -- total runtime is approximately duration + stagger
+    morph = {
+
+        -- enables morphing between cursor shapes
+        enabled = false,
+
+        -- morph duration in milliseconds
+        duration = 300,
+
+        -- damping factor for morph motion
+        -- 1.0 is critical damping, lower values are bouncy
+        damping = 0.7,
+
+        -- maximum per-vertex delay in milliseconds
+        stagger = 30,
+    },
+
     -- use hyprcursor to get a higher resolution texture when the cursor is magnified
     -- see the `hyprcursor` section below
     hyprcursor = {

@@ -110,17 +110,16 @@ static bool morphShouldRun() {
 }
 
 void CMorphHandler::onShape(const std::string& shape) {
-    if (!morphShouldRun())
+    if (!morphShouldRun()) {
+        stopTransition();
         return;
+    }
 
     if (MORPH_DEBUG)
         std::fprintf(stderr, "[morph] onShape '%s'\n", shape.c_str());
     if (shape.empty() || shape == "clientside" || shape == "none") {
-        from.clear();
-        to.clear();
         currentShape.clear();
-        value = 1.0;
-        shown = false;
+        stopTransition();
         return;
     }
 
@@ -129,8 +128,8 @@ void CMorphHandler::onShape(const std::string& shape) {
         if (MORPH_DEBUG)
             std::fprintf(stderr, "[morph] no outline for '%s'\n", shape.c_str());
         // No vector data for this shape: stop morphing and let the theme draw it.
-        shown        = false;
         currentShape = shape;
+        stopTransition();
         return;
     }
     if (MORPH_DEBUG)
@@ -141,7 +140,7 @@ void CMorphHandler::onShape(const std::string& shape) {
 
     // The first shape request at boot has nothing to morph *from*. Just
     // initialize the state with it; never start a transition from an
-    // uninitialized/null outline or lock software cursors for it.
+    // uninitialized/null outline.
     if (!to.valid) {
         from         = next;
         to           = next;
@@ -152,25 +151,47 @@ void CMorphHandler::onShape(const std::string& shape) {
     }
 
     SMorphOutline snapshot;
-    if (to.valid && to.points.size() == next.points.size()) {
-        if (value < 1.0 && from.valid && from.points.size() == to.points.size())
-            SvgOutline::interpolateInto(from, to, std::clamp(value, 0.0, 1.0), snapshot);
-        else
-            // The previous morph already finished: start from the shape that
-            // is actually on screen, not from the new target.
-            snapshot = to;
-        // (the snapshot's hotspot is already the interpolated one; overwriting it
-        // with `to.hotspot` made the hotspot jump when retargeting mid-morph)
-        // pair up vertices so the shapes do not twist through each other
+    if (shown && lastDrawn.valid)
+        snapshot = lastDrawn;
+    else if (transitioning)
+        evaluate(std::chrono::duration<double>(std::chrono::steady_clock::now() - startedAt).count(), snapshot);
+    else
+        snapshot = to;
+
+    if (snapshot.valid && snapshot.points.size() == next.points.size())
         SvgOutline::align(snapshot, next);
-    } else {
+    else
         snapshot = next;
+
+    int duration = 300;
+    if (g_pConfigHandler && g_pConfigHandler->c_morphDuration)
+        duration = std::clamp((int)g_pConfigHandler->c_morphDuration->value(), 50, 5000);
+
+    double nextDamping = 0.7;
+    if (g_pConfigHandler && g_pConfigHandler->c_morphDamping) {
+        nextDamping = g_pConfigHandler->c_morphDamping->value();
+        if (!std::isfinite(nextDamping))
+            nextDamping = 0.7;
     }
 
-    from         = snapshot;
-    to           = next;
-    currentShape = shape;
+    int stagger = 30;
+    if (g_pConfigHandler && g_pConfigHandler->c_morphStagger)
+        stagger = std::clamp((int)g_pConfigHandler->c_morphStagger->value(), 0, 1000);
+
+    from             = snapshot;
+    to               = next;
+    currentShape     = shape;
+    durationSeconds  = duration / 1000.0;
+    damping          = std::clamp(nextDamping, 0.1, 1.0);
+    staggerSeconds   = stagger / 1000.0;
+    spring           = MorphSpring::SSpring{durationSeconds, damping};
+    vertexDelays     = SvgOutline::staggerPhases(to);
+    vertexProgress.resize(to.points.size());
+    for (auto& delay : vertexDelays)
+        delay *= staggerSeconds;
+
     value        = 0.0;
+    transitioning = true;
     startedAt    = std::chrono::steady_clock::now();
     lastDrawn.clear();
     lastRasterPx = 0;
@@ -212,12 +233,15 @@ bool CMorphHandler::ensureTarget() {
 }
 
 void CMorphHandler::rasterize(const SMorphOutline& current) {
-    if (!current.valid || current.points.empty())
+    if (!current.valid || current.points.empty()) {
+        shown = false;
         return;
+    }
 
     if (MORPH_DEBUG)
         std::fprintf(stderr, "[morph] rasterize t=%.3f px=%d\n", value, rasterPx);
 
+    shown = false;
     if (!ensureTarget())
         return;
 
@@ -232,12 +256,33 @@ void CMorphHandler::rasterize(const SMorphOutline& current) {
         cairo_line_to(cr, current.points[i].x * scale, current.points[i].y * scale);
     cairo_close_path(cr);
 
-    cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 1.0);
-    cairo_fill_preserve(cr);
+    const auto& style = current.style;
+    const bool  hasFill = style.fill.a > 0.0001;
+    const bool  hasStroke = style.stroke.a > 0.0001 && style.strokeWidth > 0.0;
 
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0);
-    cairo_set_line_width(cr, std::max(1.0, scale / 24.0));
-    cairo_stroke(cr);
+    auto paint = [&]() {
+        if (hasFill) {
+            cairo_set_source_rgba(cr, style.fill.r, style.fill.g, style.fill.b, style.fill.a);
+            if (hasStroke)
+                cairo_fill_preserve(cr);
+            else
+                cairo_fill(cr);
+        }
+
+        if (hasStroke) {
+            cairo_set_source_rgba(cr, style.stroke.r, style.stroke.g, style.stroke.b, style.stroke.a);
+            cairo_set_line_width(cr, style.strokeWidth * scale);
+            cairo_stroke(cr);
+        }
+    };
+
+    if (style.opacity < 0.9999) {
+        cairo_push_group(cr);
+        paint();
+        cairo_pop_group_to_source(cr);
+        cairo_paint_with_alpha(cr, std::clamp(style.opacity, 0.0, 1.0));
+    } else
+        paint();
 
     // cairo may defer drawing; make sure the pixels are really in memory
     cairo_surface_flush(surf);
@@ -269,38 +314,66 @@ static double maxDisplacement(const SMorphOutline& a, const SMorphOutline& b, do
     for (size_t i = 0; i < a.points.size(); ++i)
         m = std::max(m, std::hypot(a.points[i].x - b.points[i].x, a.points[i].y - b.points[i].y));
 
+    const auto& as = a.style;
+    const auto& bs = b.style;
+    m = std::max({m, std::abs(as.fill.r - bs.fill.r), std::abs(as.fill.g - bs.fill.g), std::abs(as.fill.b - bs.fill.b), std::abs(as.fill.a - bs.fill.a),
+                  std::abs(as.stroke.r - bs.stroke.r), std::abs(as.stroke.g - bs.stroke.g), std::abs(as.stroke.b - bs.stroke.b), std::abs(as.stroke.a - bs.stroke.a),
+                  std::abs(as.strokeWidth - bs.strokeWidth) * px, std::abs(as.opacity - bs.opacity)});
+
     return m * px;
 }
 
-void CMorphHandler::onTick(Pointer::CPointerManager* pointers, double zoom) {
-    if (!morphShouldRun() || !to.valid || value >= 1.0)
+void CMorphHandler::evaluate(double elapsed, SMorphOutline& out) {
+    value = spring.value(elapsed);
+
+    if (staggerSeconds <= 0.0 || vertexDelays.size() != to.points.size()) {
+        SvgOutline::interpolateInto(from, to, value, out);
         return;
-
-    int duration = 300;
-    if (g_pConfigHandler && g_pConfigHandler->c_morphDuration)
-        duration = std::clamp((int)g_pConfigHandler->c_morphDuration->value(), 50, 5000);
-
-    const double seconds = duration / 1000.0;
-    const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - startedAt).count();
-
-    // Critically damped spring in closed form: x(t) = 1 - (1 + w t) e^(-w t).
-    // This is exact and independent of tick rate, unlike integrating with a
-    // fixed dt. w is chosen so the morph is 99.7% settled after `duration`.
-    constexpr double SETTLE = 8.0;
-    if (elapsed >= seconds)
-        value = 1.0;
-    else {
-        const double x = SETTLE / seconds * elapsed;
-        value          = 1.0 - (1.0 + x) * std::exp(-x);
     }
 
-    if (value >= 1.0) {
-        // Hand the cursor back to the theme once the morph has settled. The
-        // texture is kept so the next morph does not have to create it again.
-        shown = false;
-        lastDrawn.clear();
-        if (pointers)
+    for (size_t i = 0; i < vertexDelays.size(); ++i)
+        vertexProgress[i] = spring.value(std::max(0.0, elapsed - vertexDelays[i]));
+
+    SvgOutline::interpolateInto(from, to, vertexProgress, value, out);
+}
+
+bool CMorphHandler::stopTransition(bool keepShape) {
+    const bool changed = transitioning || shown;
+    transitioning = false;
+    value         = 1.0;
+    shown         = false;
+    if (!keepShape) {
+        from.clear();
+        to.clear();
+    }
+    lastDrawn.clear();
+    lastRasterPx = 0;
+    vertexDelays.clear();
+    vertexProgress.clear();
+    return changed;
+}
+
+void CMorphHandler::onTick(Pointer::CPointerManager* pointers, double zoom) {
+    if (!morphShouldRun()) {
+        if (stopTransition() && pointers) {
+            pointers->updateCursorBackend();
             pointers->damageIfSoftware();
+        }
+        return;
+    }
+
+    if (!transitioning || !to.valid)
+        return;
+
+    const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - startedAt).count();
+
+    if (elapsed >= durationSeconds + staggerSeconds) {
+        // Hand the cursor back to the theme once every vertex has settled.
+        stopTransition(true);
+        if (pointers) {
+            pointers->updateCursorBackend();
+            pointers->damageIfSoftware();
+        }
         return;
     }
 
@@ -313,7 +386,7 @@ void CMorphHandler::onTick(Pointer::CPointerManager* pointers, double zoom) {
         rasterPx          = std::clamp((int)(std::ceil(base * 1.25 * std::max(1.0, zoom) / 16.0) * 16), 32, 256);
     }
 
-    SvgOutline::interpolateInto(from, to, value, scratch);
+    evaluate(elapsed, scratch);
 
     // Skip frames that would be visually identical to what is already shown.
     if (shown && rasterPx == lastRasterPx && maxDisplacement(scratch, lastDrawn, rasterPx) < 0.25)
@@ -323,8 +396,10 @@ void CMorphHandler::onTick(Pointer::CPointerManager* pointers, double zoom) {
     lastDrawn    = scratch;
     lastRasterPx = rasterPx;
 
-    if (pointers)
+    if (pointers) {
+        pointers->updateCursorBackend();
         pointers->damageIfSoftware();
+    }
 }
 
 bool CMorphHandler::active() const {
@@ -332,7 +407,7 @@ bool CMorphHandler::active() const {
 }
 
 bool CMorphHandler::pending() const {
-    return to.valid && value < 1.0;
+    return transitioning;
 }
 
 SP<Render::ITexture> CMorphHandler::getTexture() const {
