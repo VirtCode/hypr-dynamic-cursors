@@ -13,6 +13,7 @@
 #include "mode/ModeStretch.hpp"
 #include "other/Shake.hpp"
 #include "highres.hpp"
+#include "morph/Morph.hpp"
 
 class CDynamicCursors {
   public:
@@ -46,6 +47,9 @@ class CDynamicCursors {
 
     void dispatchMagnify(std::optional<int> duration, std::optional<float> size);
 
+    /* debug only: exercise shape morphing without going through Lua rules */
+    void debugMorphShape(const std::string& shape);
+
   private:
     SP<CEventLoopTimer> tick;
 
@@ -61,6 +65,11 @@ class CDynamicCursors {
 
     // whether we have already locked software for cursor zoom
     bool zoomSoftware = false;
+
+    // vector shape morphing
+    CMorphHandler       morph;
+    bool                morphSoftware = false;
+    SP<CEventLoopTimer> morphTestTimer;
 
     // modes
     CModeRotate  rotate;

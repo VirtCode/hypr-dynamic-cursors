@@ -11,6 +11,7 @@
 
 #include <hyprcursor/hyprcursor.hpp>
 #include <hyprland/src/config/ConfigValue.hpp>
+#include <hyprland/src/config/ConfigManager.hpp>
 #include <hyprland/src/protocols/core/Compositor.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
 #include <hyprland/src/protocols/core/Seat.hpp>
@@ -19,6 +20,7 @@
 #include <hyprutils/utils/ScopeGuard.hpp>
 #include <cmath>
 #include <cstdlib>
+#include <cstdio>
 #include <climits>
 #include <gbm.h>
 #include <numbers>
@@ -30,27 +32,69 @@
 #include "render/CursorPassElement.hpp"
 
 void tickRaw(SP<CEventLoopTimer> self, void* data) {
+    // A fresh compositor start can fire this timer before the Lua config and
+    // its plugin values are live (a reload already has them). Skip those ticks
+    // instead of calculating with half-initialized state.
+    if (!g_pConfigHandler || !g_pDynamicCursors || !Pointer::mgr())
+        return;
+    if (Config::mgr() && !Config::mgr()->configLoaded())
+        return;
+
     if (g_pConfigHandler->isEnabled())
         g_pDynamicCursors->onTick(Pointer::mgr().get());
 
-    const int TIMEOUT = g_pHyprRenderer->m_mostHzMonitor && g_pHyprRenderer->m_mostHzMonitor->m_refreshRate > 0 ? 1000.0 / g_pHyprRenderer->m_mostHzMonitor->m_refreshRate : 16;
+    const int TIMEOUT = g_pHyprRenderer && g_pHyprRenderer->m_mostHzMonitor && g_pHyprRenderer->m_mostHzMonitor->m_refreshRate > 0 ? 1000.0 / g_pHyprRenderer->m_mostHzMonitor->m_refreshRate : 16;
     self->updateTimeout(std::chrono::milliseconds(TIMEOUT));
 }
 
 CDynamicCursors::CDynamicCursors() {
     this->tick = SP<CEventLoopTimer>(new CEventLoopTimer(std::chrono::microseconds(500), tickRaw, nullptr));
     g_pEventLoopManager->addTimer(this->tick);
+
+    // Debug-only: exercise a sequence of shape changes so morph frames can be
+    // verified in a nested session without touching a real cursor.
+    if (std::getenv("DC_MORPH_TEST")) {
+        morphTestTimer = SP<CEventLoopTimer>(new CEventLoopTimer(std::chrono::milliseconds(900), [](SP<CEventLoopTimer> self, void*) {
+            static int step = 0;
+            if (!g_pDynamicCursors) {
+                g_pEventLoopManager->removeTimer(self);
+                return;
+            }
+            if (step == 0)
+                g_pDynamicCursors->debugMorphShape("left_ptr");
+            else if (step == 1)
+                g_pDynamicCursors->debugMorphShape("pointer");
+            else if (step == 2)
+                g_pDynamicCursors->debugMorphShape("text");
+            else {
+                g_pEventLoopManager->removeTimer(self);
+                return;
+            }
+            ++step;
+            self->updateTimeout(std::chrono::milliseconds(900));
+        },
+                                                             nullptr));
+        g_pEventLoopManager->addTimer(morphTestTimer);
+    }
 }
 
 CDynamicCursors::~CDynamicCursors() {
-    // stop and deallocate timer
+    // stop and deallocate timers
     g_pEventLoopManager->removeTimer(this->tick);
     this->tick.reset();
+    if (morphTestTimer) {
+        g_pEventLoopManager->removeTimer(morphTestTimer);
+        morphTestTimer.reset();
+    }
 
-    // release software lock
+    // release software locks
     if (zoomSoftware) {
         Pointer::mgr()->unlockSoftwareAll();
         zoomSoftware = false;
+    }
+    if (morphSoftware) {
+        Pointer::mgr()->unlockSoftwareAll();
+        morphSoftware = false;
     }
 }
 
@@ -87,32 +131,43 @@ void CDynamicCursors::renderSoftware(Pointer::CPointerManager* pointers, Render:
         box.translate(-pointers->m_currentCursorImage.hotspot);
     }
 
-    auto texture = pointers->getCurrentCursorTexture();
-    bool nearest = false;
+    auto texture   = pointers->getCurrentCursorTexture();
+    bool nearest   = false;
+    bool usingMorph = morph.active();
 
-    if (zoom > 1) {
+    if (zoom > 1 || usingMorph) {
         // this first has to undo the hotspot transform from getCursorBoxGlobal
         box.x += pointers->m_currentCursorImage.hotspot.x;
         box.y += pointers->m_currentCursorImage.hotspot.y;
 
-        auto high = highres.getTexture();
-
-        if (high) {
-            texture  = high;
-            auto buf = highres.getBuffer();
-
-            // we calculate a more accurate hotspot location if we have bigger shapes
-            box.x -= (buf->m_hotspot.x / buf->size.x) * pointers->m_currentCursorImage.size.x * zoom;
-            box.y -= (buf->m_hotspot.y / buf->size.y) * pointers->m_currentCursorImage.size.y * zoom;
-
-            // only use nearest-neighbour if magnifying over size
-            nearest = CONFIG(highresNearest) == 2 && pointers->m_currentCursorImage.size.x * zoom > buf->size.x;
-
+        if (usingMorph) {
+            // a freshly rasterized morph frame replaces the theme texture
+            texture  = morph.getTexture();
+            auto buf = morph.getBuffer();
+            if (buf) {
+                box.x -= (buf->m_hotspot.x / buf->size.x) * pointers->m_currentCursorImage.size.x * zoom;
+                box.y -= (buf->m_hotspot.y / buf->size.y) * pointers->m_currentCursorImage.size.y * zoom;
+            }
         } else {
-            box.x -= pointers->m_currentCursorImage.hotspot.x * zoom;
-            box.y -= pointers->m_currentCursorImage.hotspot.y * zoom;
+            auto high = highres.getTexture();
 
-            nearest = CONFIG(highresNearest);
+            if (high) {
+                texture  = high;
+                auto buf = highres.getBuffer();
+
+                // we calculate a more accurate hotspot location if we have bigger shapes
+                box.x -= (buf->m_hotspot.x / buf->size.x) * pointers->m_currentCursorImage.size.x * zoom;
+                box.y -= (buf->m_hotspot.y / buf->size.y) * pointers->m_currentCursorImage.size.y * zoom;
+
+                // only use nearest-neighbour if magnifying over size
+                nearest = CONFIG(highresNearest) == 2 && pointers->m_currentCursorImage.size.x * zoom > buf->size.x;
+
+            } else {
+                box.x -= pointers->m_currentCursorImage.hotspot.x * zoom;
+                box.y -= pointers->m_currentCursorImage.hotspot.y * zoom;
+
+                nearest = CONFIG(highresNearest);
+            }
         }
     }
 
@@ -384,8 +439,20 @@ void CDynamicCursors::onCursorMoved(Pointer::CPointerManager* pointers) {
 }
 
 void CDynamicCursors::setShape(const std::string& shape) {
-    g_pConfigHandler->m_shapeRules->activate(shape);
+    // The cursor shape can be requested before Hyprland finished setting up
+    // its Lua state. Calling a plugin Lua function then crashes the compositor.
+    // Shape rules are irrelevant until the config is loaded anyway.
+    if (Config::mgr() && Config::mgr()->configLoaded())
+        g_pConfigHandler->m_shapeRules->activate(shape);
     highres.loadShape(shape);
+    morph.onShape(shape);
+
+    // morph frames are drawn by our software pass, so force software cursors
+    // for the duration of the transition
+    if (morph.pending() && !morphSoftware && Pointer::mgr()) {
+        Pointer::mgr()->lockSoftwareAll();
+        morphSoftware = true;
+    }
 }
 
 void CDynamicCursors::unsetShape() {
@@ -399,28 +466,56 @@ void CDynamicCursors::updateTheme() {
 /*
 Handle cursor tick events.
 */
+void CDynamicCursors::debugMorphShape(const std::string& shape) {
+    morph.onShape(shape);
+    if (morph.pending() && !morphSoftware && Pointer::mgr()) {
+        Pointer::mgr()->lockSoftwareAll();
+        morphSoftware = true;
+    }
+}
+
 void CDynamicCursors::onTick(Pointer::CPointerManager* pointers) {
+    morph.onTick(pointers);
+
+    if (morphSoftware && !morph.pending() && !morph.active()) {
+        Pointer::mgr()->unlockSoftwareAll();
+        morphSoftware = false;
+    }
+
     calculate(TICK);
 }
 
 IMode* CDynamicCursors::currentMode() {
-    switch (CONFIG(mode)) {
-        case MODE_ROTATE: return &rotate;
-        case MODE_TILT: return &tilt;
-        case MODE_STRETCH: return &stretch;
-        default: return nullptr;
-    }
+    // Read the mode straight from the config instead of the cached variant
+    // property. The cached value can stay at its constructor default (tilt)
+    // even while `hyprctl getoption` reports the configured value.
+    static auto PMODE = CConfigValue<Config::STRING>("plugin:dynamic-cursors:mode");
+
+    Config::STRING mode = PMODE.good() ? *PMODE : Config::STRING{"tilt"};
+    if (mode == "stretch")
+        return &stretch;
+    if (mode == "rotate")
+        return &rotate;
+    if (mode == "tilt")
+        return &tilt;
+    return nullptr;
 }
 
 void CDynamicCursors::calculate(EModeUpdate type) {
+    // Ticks can run while the compositor is still bringing up its input and
+    // monitor state. bail out rather than dereferencing a null manager.
+    if (!Pointer::mgr() || !g_pHyprRenderer || !g_pHyprRenderer->m_mostHzMonitor || !State::monitorState())
+        return;
 
     IMode* mode = currentMode();
 
     // calculate angle and zoom
     if (mode) {
         // reset mode if it has changed
-        if (mode != lastMode)
+        if (mode != lastMode) {
+            std::fprintf(stderr, "[dc] calc this=%p mode=%p vptr=%p last=%p\n", (void*)this, (void*)mode, *(void**)mode, (void*)lastMode);
             mode->reset();
+        }
 
         if (mode->strategy() == type)
             resultMode = mode->update(Pointer::mgr()->m_pointerPos);
@@ -469,6 +564,10 @@ void CDynamicCursors::calculate(EModeUpdate type) {
 
         for (auto& m : State::monitorState()->monitors()) {
             auto state = Pointer::mgr()->stateFor(m);
+            // During startup the pointer manager may not have a state for a
+            // monitor that already exists in monitor state.
+            if (!state)
+                continue;
 
             if (state->entered)
                 entered = true;

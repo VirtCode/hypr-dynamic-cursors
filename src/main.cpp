@@ -246,9 +246,15 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 }
 
 APICALL EXPORT void PLUGIN_EXIT() {
+    // Stop the timer and cursor state before destroying config values. The old
+    // exit path left both alive, so a config reload could destroy weak cached
+    // values while ticks/listeners still referenced them.
+    if (g_pDynamicCursors)
+        g_pDynamicCursors.reset();
+    if (g_pConfigHandler)
+        g_pConfigHandler.reset();
 
-    // we need to remove our pass elements because otherwise we'll have some
-    // invalid passes after unload, causing a SEGV
+    // remove our pass elements because otherwise they can outlive the plugin
     g_pHyprRenderer->context().m_pass.removeAllOfType("CCursorPassElement");
 }
 

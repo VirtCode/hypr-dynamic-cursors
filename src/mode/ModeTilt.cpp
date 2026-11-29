@@ -11,6 +11,9 @@ EModeUpdate CModeTilt::strategy() {
 }
 
 SModeResult CModeTilt::update(Vector2D pos) {
+    if (!g_pHyprRenderer || !g_pHyprRenderer->m_mostHzMonitor)
+        return SModeResult{};
+
     auto function  = CONFIG(tiltFunction);
     auto limit     = CONFIG(tiltLimit);
     auto window    = CONFIG(tiltWindow);

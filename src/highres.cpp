@@ -23,7 +23,10 @@ CHighresHandler::CHighresHandler() {
     update();
 
     // and reload on config reload
-    static const auto LISTENER = Event::bus()->m_events.config.reloaded.listen([&]() -> void { update(); });
+    // config.reloaded fires while values are still being refreshed; reading a
+    // plugin CIntValue there can hit an unbound CConfigValue and assert.
+    // props_refreshed fires after the refresh pass, so values are safe to read.
+    static const auto LISTENER = Event::bus()->m_events.config.props_refreshed.listen([&](const bool) -> void { update(); });
 }
 
 static void hcLogger(enum eHyprcursorLogLevel level, char* message) {
@@ -46,9 +49,15 @@ void CHighresHandler::update() {
         return;
     }
 
-    std::string  name = Pointer::Cursor::mgr()->m_theme;
-    unsigned int size = CONFIG(highresSize) != -1 ?
-        CONFIG(highresSize) :
+    std::string name = Pointer::Cursor::mgr()->m_theme;
+
+    // Do not read the plugin's CIntValue here: this runs from a config event,
+    // where that value can still be unbound and value() asserts. A plain
+    // CConfigValue resolves by name and reports good() instead.
+    static auto PSIZE = CConfigValue<Config::INTEGER>("plugin:dynamic-cursors:hyprcursor:resolution");
+    int         cfgSize = PSIZE.good() ? (int)*PSIZE : -1;
+    unsigned int size   = cfgSize != -1 ?
+        cfgSize :
         std::round(Pointer::Cursor::mgr()->m_currentStyleInfo.size * CONFIG(shakeBase) * 1.5f); // * 1.5f to accommodate for slight growth
 
     // we already have loaded the same theme and size

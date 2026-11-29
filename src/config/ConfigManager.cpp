@@ -42,6 +42,8 @@ CConfigHandler::CConfigHandler() {
     c_shakeTimeout    = conf(NS("shake:timeout"),          2000,                   "time in milliseconds the cursor will stay magnified after a shake has ended");
 
     c_highresEnabled  = conf(NS("hyprcursor:enabled"),     true,                   "enable dedicated hyprcursor support");
+    c_morphEnabled    = conf(NS("morph:enabled"),          false,                  "morph between server-side cursor shapes using SVG outlines");
+    c_morphDuration   = conf(NS("morph:duration"),         300,                    "morph duration in milliseconds");
     c_highresNearest  = conf(NS("hyprcursor:nearest"),     1,                      "use nearest-neighbour scaling when magnifying beyond texture size");
     c_highresFallback = conf(NS("hyprcursor:fallback"),    "clientside",           "shape to use when clientside cursors are being magnified");
     c_highresSize     = conf(NS("hyprcursor:resolution"),  -1,                     "resolution in pixels to load the magnified shapes at");
@@ -112,7 +114,13 @@ void CConfigHandler::showError(const std::string& err) {
 
 SP<CBoolValue> CConfigHandler::conf(const char* name, bool def, const char* desc) {
     auto val = makeShared<CBoolValue>(name, desc, def);
-    HyprlandAPI::addConfigValueV2(PHANDLE, val);
+    // addConfigValueV2 calls commence() on success. On a name collision (e.g.
+    // a stale plugin's values are still registered) it returns false and skips
+    // commence(), leaving value() asserting on an unbound CConfigValue. Only
+    // commence in that failure case; a second commence on success would
+    // rebind and can reset cached variant values such as `mode`.
+    if (!HyprlandAPI::addConfigValueV2(PHANDLE, val))
+        val->commence();
 
     return val;
 }
@@ -126,7 +134,13 @@ SP<CBoolProp> CConfigHandler::prop(const char* name, bool def, const char* desc)
 
 SP<CIntValue> CConfigHandler::conf(const char* name, int def, const char* desc) {
     auto val = makeShared<CIntValue>(name, desc, def);
-    HyprlandAPI::addConfigValueV2(PHANDLE, val);
+    // addConfigValueV2 calls commence() on success. On a name collision (e.g.
+    // a stale plugin's values are still registered) it returns false and skips
+    // commence(), leaving value() asserting on an unbound CConfigValue. Only
+    // commence in that failure case; a second commence on success would
+    // rebind and can reset cached variant values such as `mode`.
+    if (!HyprlandAPI::addConfigValueV2(PHANDLE, val))
+        val->commence();
 
     return val;
 }
@@ -140,7 +154,13 @@ SP<CIntProp> CConfigHandler::prop(const char* name, int def, const char* desc) {
 
 SP<CStringValue> CConfigHandler::conf(const char* name, const char* def, const char* desc) {
     auto val = makeShared<CStringValue>(name, desc, std::string{def});
-    HyprlandAPI::addConfigValueV2(PHANDLE, val);
+    // addConfigValueV2 calls commence() on success. On a name collision (e.g.
+    // a stale plugin's values are still registered) it returns false and skips
+    // commence(), leaving value() asserting on an unbound CConfigValue. Only
+    // commence in that failure case; a second commence on success would
+    // rebind and can reset cached variant values such as `mode`.
+    if (!HyprlandAPI::addConfigValueV2(PHANDLE, val))
+        val->commence();
 
     return val;
 }
@@ -154,7 +174,13 @@ SP<CStringProp> CConfigHandler::prop(const char* name, const char* def, const ch
 
 SP<CFloatValue> CConfigHandler::conf(const char* name, float def, const char* desc) {
     auto val = makeShared<CFloatValue>(name, desc, def);
-    HyprlandAPI::addConfigValueV2(PHANDLE, val);
+    // addConfigValueV2 calls commence() on success. On a name collision (e.g.
+    // a stale plugin's values are still registered) it returns false and skips
+    // commence(), leaving value() asserting on an unbound CConfigValue. Only
+    // commence in that failure case; a second commence on success would
+    // rebind and can reset cached variant values such as `mode`.
+    if (!HyprlandAPI::addConfigValueV2(PHANDLE, val))
+        val->commence();
 
     return val;
 }
@@ -168,7 +194,9 @@ SP<CFloatProp> CConfigHandler::prop(const char* name, float def, const char* des
 
 SP<CVariantValue> CConfigHandler::conf(const char* name, const char* def, const char* desc, std::unordered_map<std::string, int> map) {
     auto cached = makeShared<CVariantValue>(name, def, desc, std::move(map));
-    HyprlandAPI::addConfigValueV2(PHANDLE, cached->internal().lock());
+    auto internal = cached->internal().lock();
+    if (!HyprlandAPI::addConfigValueV2(PHANDLE, internal) && internal)
+        internal->commence();
     m_cachedValues.push_back(cached);
 
     return cached;

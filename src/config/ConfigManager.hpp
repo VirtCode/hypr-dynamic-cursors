@@ -38,6 +38,8 @@ class CConfigHandler {
     SP<CIntValue>   c_shakeTimeout;
 
     SP<CBoolValue>   c_highresEnabled;
+    SP<CBoolValue>   c_morphEnabled;
+    SP<CIntValue>    c_morphDuration;
     SP<CIntValue>    c_highresNearest;
     SP<CStringValue> c_highresFallback;
     SP<CIntValue>    c_highresSize;
