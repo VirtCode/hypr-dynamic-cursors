@@ -6,10 +6,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cairo/cairo.h>
+#include <drm_fourcc.h>
 
 #include <hyprland/src/debug/log/Logger.hpp>
 #include <hyprland/src/helpers/math/Math.hpp>
 #include <hyprland/src/render/Renderer.hpp>
+#include <hyprutils/math/Region.hpp>
 
 #include "../globals.hpp"
 #include "../config/ConfigManager.hpp"
@@ -22,7 +24,12 @@ static const bool MORPH_DEBUG = std::getenv("DC_MORPH") != nullptr;
 
 CMorphHandler::CMorphHandler() = default;
 
-CMorphHandler::~CMorphHandler() = default;
+CMorphHandler::~CMorphHandler() {
+    if (cr)
+        cairo_destroy(cr);
+    if (surf)
+        cairo_surface_destroy(surf);
+}
 
 bool CMorphHandler::ensureManager() {
     if (manager)
@@ -113,8 +120,7 @@ void CMorphHandler::onShape(const std::string& shape) {
         to.clear();
         currentShape.clear();
         value = 1.0;
-        buffer.reset();
-        texture.reset();
+        shown = false;
         return;
     }
 
@@ -123,10 +129,7 @@ void CMorphHandler::onShape(const std::string& shape) {
         if (MORPH_DEBUG)
             std::fprintf(stderr, "[morph] no outline for '%s'\n", shape.c_str());
         // No vector data for this shape: stop morphing and let the theme draw it.
-        if (texture) {
-            buffer.reset();
-            texture.reset();
-        }
+        shown        = false;
         currentShape = shape;
         return;
     }
@@ -144,8 +147,7 @@ void CMorphHandler::onShape(const std::string& shape) {
         to           = next;
         currentShape = shape;
         value        = 1.0;
-        buffer.reset();
-        texture.reset();
+        shown        = false;
         return;
     }
 
@@ -174,21 +176,52 @@ void CMorphHandler::onShape(const std::string& shape) {
     lastRasterPx = 0;
 }
 
+bool CMorphHandler::ensureTarget() {
+    if (surf && cr && surfPx == rasterPx)
+        return true;
+
+    // size changed (or first use): rebuild the target. The texture is rebuilt
+    // lazily by rasterize() since its size has to match.
+    if (cr)
+        cairo_destroy(cr);
+    if (surf)
+        cairo_surface_destroy(surf);
+    cr   = nullptr;
+    surf = nullptr;
+    texture.reset();
+
+    surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, rasterPx, rasterPx);
+    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surf);
+        surf = nullptr;
+        return false;
+    }
+
+    cr = cairo_create(surf);
+    if (cairo_status(cr) != CAIRO_STATUS_SUCCESS) {
+        cairo_destroy(cr);
+        cairo_surface_destroy(surf);
+        cr   = nullptr;
+        surf = nullptr;
+        return false;
+    }
+
+    cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
+    surfPx = rasterPx;
+    return true;
+}
+
 void CMorphHandler::rasterize(const SMorphOutline& current) {
     if (!current.valid || current.points.empty())
         return;
 
     if (MORPH_DEBUG)
-        std::fprintf(stderr, "[morph] rasterize t=%.3f\n", value);
+        std::fprintf(stderr, "[morph] rasterize t=%.3f px=%d\n", value, rasterPx);
 
-    cairo_surface_t* surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, rasterPx, rasterPx);
-    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
-        cairo_surface_destroy(surf);
+    if (!ensureTarget())
         return;
-    }
 
-    cairo_t* cr = cairo_create(surf);
-    cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
+    cairo_new_path(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
     cairo_paint(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
@@ -206,14 +239,25 @@ void CMorphHandler::rasterize(const SMorphOutline& current) {
     cairo_set_line_width(cr, std::max(1.0, scale / 24.0));
     cairo_stroke(cr);
 
-    cairo_destroy(cr);
+    // cairo may defer drawing; make sure the pixels are really in memory
+    cairo_surface_flush(surf);
 
-    buffer  = makeShared<Pointer::Cursor::CCursorBuffer>(surf, Vector2D{rasterPx, rasterPx},
-                                                         Vector2D{current.hotspot.x * rasterPx, current.hotspot.y * rasterPx});
-    texture = g_pHyprRenderer->createTexture(SP<Aquamarine::IBuffer>(buffer));
-    cairo_surface_destroy(surf);
+    uint8_t*       pixels = cairo_image_surface_get_data(surf);
+    const uint32_t stride = cairo_image_surface_get_stride(surf);
+    const Vector2D size{(double)rasterPx, (double)rasterPx};
+
+    // Same pattern Hyprland uses for shm surfaces (SSurfaceState::updateSynchronousTexture):
+    // upload into the existing texture when it is still the right size, otherwise create it.
+    if (texture && texture->m_isSynchronous && texture->m_size == size)
+        texture->update(DRM_FORMAT_ARGB8888, pixels, stride, CRegion(0, 0, size.x, size.y));
+    else
+        texture = g_pHyprRenderer->createTexture(DRM_FORMAT_ARGB8888, pixels, stride, size);
+
+    hotspot = current.hotspot;
+    shown   = texture && texture->ok();
+
     if (MORPH_DEBUG)
-        std::fprintf(stderr, "[morph] texture=%p\n", (void*)texture.get());
+        std::fprintf(stderr, "[morph] texture=%p shown=%d\n", (void*)texture.get(), (int)shown);
 }
 
 // largest distance (in raster pixels) any vertex or the hotspot moved between two outlines
@@ -251,9 +295,9 @@ void CMorphHandler::onTick(Pointer::CPointerManager* pointers, double zoom) {
     }
 
     if (value >= 1.0) {
-        // Hand the cursor back to the theme once the morph has settled.
-        buffer.reset();
-        texture.reset();
+        // Hand the cursor back to the theme once the morph has settled. The
+        // texture is kept so the next morph does not have to create it again.
+        shown = false;
         lastDrawn.clear();
         if (pointers)
             pointers->damageIfSoftware();
@@ -262,15 +306,17 @@ void CMorphHandler::onTick(Pointer::CPointerManager* pointers, double zoom) {
 
     // Raster at roughly the size it is shown at, rounded to 16px steps so the
     // size does not change every tick while the shake zoom is ramping.
+    // SCursorImageData::size is already in device pixels (see PointerManager.hpp),
+    // so it must not be multiplied by the image scale again.
     if (pointers) {
-        const double base = pointers->m_currentCursorImage.size.x * pointers->m_currentCursorImage.scale;
-        rasterPx          = std::clamp((int)(std::ceil(base * 1.5 * std::max(1.0, zoom) / 16.0) * 16), 32, 256);
+        const double base = pointers->m_currentCursorImage.size.x;
+        rasterPx          = std::clamp((int)(std::ceil(base * 1.25 * std::max(1.0, zoom) / 16.0) * 16), 32, 256);
     }
 
     SvgOutline::interpolateInto(from, to, value, scratch);
 
     // Skip frames that would be visually identical to what is already shown.
-    if (texture && rasterPx == lastRasterPx && maxDisplacement(scratch, lastDrawn, rasterPx) < 0.25)
+    if (shown && rasterPx == lastRasterPx && maxDisplacement(scratch, lastDrawn, rasterPx) < 0.25)
         return;
 
     rasterize(scratch);
@@ -282,7 +328,7 @@ void CMorphHandler::onTick(Pointer::CPointerManager* pointers, double zoom) {
 }
 
 bool CMorphHandler::active() const {
-    return texture != nullptr;
+    return shown && texture != nullptr;
 }
 
 bool CMorphHandler::pending() const {
@@ -293,6 +339,6 @@ SP<Render::ITexture> CMorphHandler::getTexture() const {
     return texture;
 }
 
-SP<Pointer::Cursor::CCursorBuffer> CMorphHandler::getBuffer() const {
-    return buffer;
+Vector2D CMorphHandler::getHotspot() const {
+    return hotspot;
 }

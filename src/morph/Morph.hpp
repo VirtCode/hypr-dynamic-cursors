@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cairo/cairo.h>
 #include <chrono>
 #include <hyprcursor/hyprcursor.hpp>
 #include <hyprland/src/render/Texture.hpp>
@@ -27,14 +28,17 @@ class CMorphHandler {
     // `zoom` is the current shake magnification, used to size the raster.
     void onTick(Pointer::CPointerManager* pointers, double zoom = 1.0);
 
-    bool                                    active() const;
-    bool                                    pending() const;
-    SP<Render::ITexture>                    getTexture() const;
-    SP<Pointer::Cursor::CCursorBuffer>      getBuffer() const;
+    // whether a morph frame is currently what should be drawn instead of the theme's shape
+    bool                 active() const;
+    bool                 pending() const;
+    SP<Render::ITexture> getTexture() const;
+    // hotspot of the current morph frame, normalized to 0..1 of the texture
+    Vector2D getHotspot() const;
 
   private:
     bool ensureManager();
     bool getOutline(const std::string& shape, SMorphOutline& out);
+    bool ensureTarget();
     void rasterize(const SMorphOutline& current);
 
     UP<Hyprcursor::CHyprcursorManager>              manager;
@@ -56,8 +60,16 @@ class CMorphHandler {
     SMorphOutline lastDrawn;
     int           lastRasterPx = 0;
 
-    SP<Pointer::Cursor::CCursorBuffer> buffer;
-    SP<Render::ITexture>               texture;
+    // Persistent render target. The cairo surface/context and the GPU texture
+    // are created once per raster size and then reused, so a frame only costs
+    // a cairo redraw and a glTexSubImage2D instead of allocating a surface, a
+    // CPU-side pixel copy and a brand new GL texture every tick.
+    cairo_surface_t*     surf   = nullptr;
+    cairo_t*             cr     = nullptr;
+    int                  surfPx = 0;
+    SP<Render::ITexture> texture;
+    bool                 shown = false; // texture holds a frame that should be drawn
+    Vector2D             hotspot{0.5, 0.5};
 
     // Rasterized at the cursor's display size (with headroom for shake zoom)
     // so antialiased edges stay crisp instead of being upscaled.

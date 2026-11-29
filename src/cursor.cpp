@@ -142,12 +142,10 @@ void CDynamicCursors::renderSoftware(Pointer::CPointerManager* pointers, Render:
 
         if (usingMorph) {
             // a freshly rasterized morph frame replaces the theme texture
-            texture  = morph.getTexture();
-            auto buf = morph.getBuffer();
-            if (buf) {
-                box.x -= (buf->m_hotspot.x / buf->size.x) * pointers->m_currentCursorImage.size.x * zoom;
-                box.y -= (buf->m_hotspot.y / buf->size.y) * pointers->m_currentCursorImage.size.y * zoom;
-            }
+            texture       = morph.getTexture();
+            const auto hs = morph.getHotspot(); // already normalized to the texture
+            box.x -= hs.x * pointers->m_currentCursorImage.size.x * zoom;
+            box.y -= hs.y * pointers->m_currentCursorImage.size.y * zoom;
         } else {
             auto high = highres.getTexture();
 
