@@ -27,6 +27,22 @@ The plugin supports shake to find, akin to how KDE Plasma, MacOS, etc. do it. It
 
 https://github.com/user-attachments/assets/1346101e-4e62-4ba2-a1df-5940e0706514
 
+### cursor morphing
+Server-side cursor shapes normally switch instantly. With morphing enabled, the plugin eases between them instead: it extracts the silhouette from the SVG data of the active [hyprcursor](#hyprcursor) theme, aligns and staggers the outline points, and drives them with a damped spring. Fill, outline, and opacity also come from the theme. Once the spring settles the morph texture is released and the compositor draws the regular cursor again, so every shape ends as the real cursor artwork.
+
+This needs an SVG-based theme; shapes without a usable outline are drawn normally, without a transition. Morphing is off by default (`morph.enabled`), and `morph.duration`, `morph.damping`, and `morph.stagger` tune the motion (see [configuration](#configuration)).
+
+![Cursor shapes morphing between states](morph.gif)
+
+The GIF above was generated with the included script, using the current theme and config:
+
+```sh
+python3 tools/morph_gif.py --size 200 --delay 0.5 --out morph.gif \
+    alias all-scroll auto cell ... zoom-out
+```
+
+With no shape names it runs through every protocol shape; `--duration`, `--theme`, `--size`, and `--delay` override the values picked up from the config and environment.
+
 ## state
 This plugin is still very early in its development. There are also multiple things which may or may not be implemented in the future:
 
@@ -39,6 +55,7 @@ This plugin is still very early in its development. There are also multiple thin
 - [X] cursor shake to find
 - [X] overdue refactoring (wait for aquamarine merge)
 - [X] hyprcursor magnified shape
+- [X] SVG cursor shape morphing
 
 If anything here sounds interesting to you, don't hesitate to contribute.
 
