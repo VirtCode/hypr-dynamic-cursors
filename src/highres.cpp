@@ -69,29 +69,37 @@ void CHighresHandler::update() {
     loadedSize = size;
     loadedName = name;
 
+    LOG(Log::INFO, "Reading hyprcursor theme for dynamic cursors");
+
+    auto options                 = Hyprcursor::SManagerOptions();
+    options.logFn                = hcLogger;
+    options.allowDefaultFallback = true;
+
+    // we need to create the manager on the main thread because it's not thread safe
+    // see the `currentMeta` pointer in `meta.cpp` in the hyprcursor source code
+    auto tempManager = makeUnique<Hyprcursor::CHyprcursorManager>(name.empty() ? nullptr : name.c_str(), options);
+
+    if (!tempManager->valid()) {
+        LOG(Log::ERR, "Hyprcursor for dynamic cursors failed reading theme '{}', falling back to pixelated trash", name);
+        manager = nullptr;
+        return;
+    }
+
     LOG(Log::INFO, "Creating future for loading hyprcursor theme for dynamic cursors");
 
-    auto fut = std::async(std::launch::async, [=, style = style]() -> UP<Hyprcursor::CHyprcursorManager> {
-        LOG(Log::INFO, "Starting to load hyprcursor theme '{}' of size {} for dynamic cursors asynchronously ...", name, size);
+    auto fut = std::async(std::launch::async, [name, size, style = style, tempManager = std::move(tempManager)]() mutable -> UP<Hyprcursor::CHyprcursorManager> {
+        LOG(Log::INFO, "Starting to render hyprcursor theme '{}' of size {} for dynamic cursors asynchronously ...", name, size);
         auto time = std::chrono::system_clock::now();
 
-        auto options                 = Hyprcursor::SManagerOptions();
-        options.logFn                = hcLogger;
-        options.allowDefaultFallback = true;
-
-        auto manager = makeUnique<Hyprcursor::CHyprcursorManager>(name.empty() ? nullptr : name.c_str(), options);
-
-        if (!manager->valid()) {
-            LOG(Log::ERR, "... hyprcursor for dynamic cursors failed loading theme '{}', falling back to pixelated trash.", name);
+        if (!tempManager->loadThemeStyle(style)) {
+            LOG(Log::ERR, "... failed to render hyprcursor for dynamic cursors, falling back to pixelated trash");
             return nullptr;
         }
 
-        manager->loadThemeStyle(style);
-
         float ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now() - time).count();
-        LOG(Log::INFO, "... hyprcursor for dynamic cursors loading finished, took {}ms", ms);
+        LOG(Log::INFO, "... hyprcursor for dynamic cursors finished rendering, took {}ms", ms);
 
-        return manager;
+        return std::move(tempManager);
     });
 
     manager       = nullptr; // free old manager
