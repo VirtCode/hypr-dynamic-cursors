@@ -10,7 +10,8 @@ CCursorPassElement::CCursorPassElement(const CCursorPassElement::SRenderData& da
 }
 
 std::vector<UP<IPassElement>> CCursorPassElement::draw(Render::CRenderContext& ctx) {
-    Mat3x3 transform = toTransform(m_data.box, m_data.box.rot, m_data.hotspot, m_data.stretchAngle, m_data.stretchMagnitude);
+    Mat3x3 transform =
+        toTransform(m_data.box, m_data.box.rot, m_data.hotspot, m_data.stretchAngle, m_data.stretchMagnitude, m_data.pressAngle, m_data.pressDistance);
     m_data.box.rot   = 0;
 
     drawCursor(ctx, transform, m_data.tex, m_data.box, ctx.m_data.damage, m_data.nearest);

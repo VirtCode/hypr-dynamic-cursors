@@ -50,6 +50,13 @@ CConfigHandler::CConfigHandler() {
     c_highresFallback = conf(NS("hyprcursor:fallback"),    "clientside",           "shape to use when clientside cursors are being magnified");
     c_highresSize     = conf(NS("hyprcursor:resolution"),  -1,                     "resolution in pixels to load the magnified shapes at");
 
+    c_pressEnabled    = conf(NS("press:enabled"),           true,                   "dip the cursor into the page while a button is held");
+    c_pressAngle      = conf(NS("press:angle"),             55,                     "maximum pitch of the cursor while pressed, in degrees");
+    c_pressDistance   = conf(NS("press:distance"),          4.0f,                   "virtual camera distance in cursor heights; lower means stronger perspective");
+    c_pressDuration   = conf(NS("press:duration"),          220,                    "time in milliseconds for the press spring to settle");
+    c_pressDamping    = conf(NS("press:damping"),           0.85f,                  "press spring damping; 1.0 is critical, lower values are bouncy");
+    c_pressButton     = conf(NS("press:button"),            0x110,                  "button which triggers the dip (0x110 = left click)");
+
     c_tiltFunction    = prop(NS("tilt:activation"),        "negative_quadratic",   "relationship between speed and tilt (linear, quadratic, negative_quadratic)", {{"linear", ACTIVATION_LINEAR}, {"quadratic", ACTIVATION_QUADRATIC}, {"negative_quadratic", ACTIVATION_NEGATIVE_QUADRATIC}});
     c_tiltLimit       = prop(NS("tilt:limit"),             5000,                   "controls at which speed the full tilt is reached");
     c_tiltWindow      = prop(NS("tilt:window"),            100,                    "time window over which the speed is calculated");

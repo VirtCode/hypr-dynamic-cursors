@@ -43,6 +43,11 @@ python3 tools/morph_gif.py --size 200 --delay 0.5 --out morph.gif \
 
 With no shape names it runs through every protocol shape; `--duration`, `--theme`, `--size`, and `--delay` override the values picked up from the config and environment.
 
+### pointer-down dip
+Instead of floating flat above the desktop, the cursor can behave like an object being pressed into it. When a button goes down, the cursor hinges at its hotspot and its body pitches back in Z: a perspective transform foreshortens the silhouette and pulls the theme's drop shadow in tighter, while the hotspot stays exactly where it is. On a pointer arrow this makes the tip look like it is pressing straight down into the surface. Releasing the button springs it back to flat.
+
+The dip works with software and hardware cursors and stacks with the movement modes and morphing. It needs an SVG-based [hyprcursor](#hyprcursor) theme for the tightest shadow, but works with any theme. The curvature is rasterized from the theme at `hyprcursor.resolution` (128 by default here), so it stays crisp while magnified instead of upscaling the small theme texture. Tune it with `press.angle`, `press.distance`, `press.duration`, and `press.damping`, or disable it with `press.enabled` (see [configuration](#configuration)).
+
 ## state
 This plugin is still very early in its development. There are also multiple things which may or may not be implemented in the future:
 
@@ -56,6 +61,7 @@ This plugin is still very early in its development. There are also multiple thin
 - [X] overdue refactoring (wait for aquamarine merge)
 - [X] hyprcursor magnified shape
 - [X] SVG cursor shape morphing
+- [X] pointer-down perspective dip
 
 If anything here sounds interesting to you, don't hesitate to contribute.
 
@@ -283,6 +289,28 @@ hl.config { plugin = { dynamic_cursors = {
 
         -- maximum per-vertex delay in milliseconds
         stagger = 30,
+    },
+
+    -- pitch the cursor into the page while a button is held
+    press = {
+
+        -- enables the pointer-down dip
+        enabled = true,
+
+        -- maximum pitch while pressed, in degrees
+        angle = 55,
+
+        -- virtual camera distance in cursor heights; lower means stronger perspective
+        distance = 4.0,
+
+        -- time in milliseconds for the spring to settle
+        duration = 220,
+
+        -- spring damping; 1.0 is critical, lower values are bouncy
+        damping = 0.85,
+
+        -- button which triggers the dip (0x110 = left click)
+        button = 0x110,
     },
 
     -- use hyprcursor to get a higher resolution texture when the cursor is magnified

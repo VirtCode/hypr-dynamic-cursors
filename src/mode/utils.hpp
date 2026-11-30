@@ -24,8 +24,14 @@ struct SModeResult {
         Vector2D magnitude = Vector2D{1, 1};
     } stretch;
 
-    void clamp(double angle, double scale, double stretch);
-    bool hasDifference(SModeResult* other, double angle, double scale, double stretch);
+    // perspective pitch around the hotspot while the pointer is held down
+    struct {
+        double angle    = 0;   // radians, 0 = flat
+        double distance = 4.0; // virtual camera distance in cursor heights
+    } press;
+
+    void clamp(double angle, double scale, double stretch, double press);
+    bool hasDifference(SModeResult* other, double angle, double scale, double stretch, double press);
 };
 
 double activation(int function, double max, double value);

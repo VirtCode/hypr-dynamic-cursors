@@ -5,6 +5,7 @@
 #include <hyprland/src/output/Monitor.hpp>
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/pointer/cursor/CursorManager.hpp>
+#include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/config/ConfigManager.hpp>
 #include <hyprland/src/debug/log/Logger.hpp>
 #include <hyprland/src/helpers/time/Time.hpp>
@@ -90,6 +91,14 @@ void                  hkMove(void* thisptr, const Vector2D& deltaLogical) {
     if (g_pConfigHandler->isEnabled())
         g_pDynamicCursors->setMove();
     (*(origMove)g_pMoveHook->m_original)(thisptr, deltaLogical);
+}
+
+typedef void (*origOnMouseButton)(void*, IPointer::SButtonEvent, SP<IPointer>);
+inline CFunctionHook* g_pOnMouseButtonHook = nullptr;
+void                  hkOnMouseButton(void* thisptr, IPointer::SButtonEvent event, SP<IPointer> device) {
+    if (g_pConfigHandler->isEnabled() && g_pDynamicCursors)
+        g_pDynamicCursors->onButton(event);
+    (*(origOnMouseButton)g_pOnMouseButtonHook->m_original)(thisptr, event, device);
 }
 
 typedef void (*origUpdateTheme)(void*);
@@ -214,6 +223,11 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
             pmf_address(&Pointer::CPointerManager::move),
             "_ZN7Pointer15CPointerManager4moveERKN9Hyprutils4Math8Vector2DE",
             (void*) &hkMove
+        );
+        g_pOnMouseButtonHook = hook(
+            pmf_address(&CInputManager::onMouseButton),
+            "_ZN13CInputManager13onMouseButtonEN8IPointer12SButtonEventEN9Hyprutils6Memory14CSharedPointerIS0_EE",
+            (void*) &hkOnMouseButton
         );
 
         g_pSetCursorFromNameHook = hook(

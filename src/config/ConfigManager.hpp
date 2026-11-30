@@ -58,6 +58,13 @@ class CConfigHandler {
     SP<CIntProp>   c_rotateLength;
     SP<CFloatProp> c_rotateOffset;
 
+    SP<CBoolValue> c_pressEnabled;
+    SP<CIntValue>  c_pressAngle;
+    SP<CFloatValue> c_pressDistance;
+    SP<CIntValue>  c_pressDuration;
+    SP<CFloatValue> c_pressDamping;
+    SP<CIntValue>  c_pressButton;
+
     SP<CBoolValue> c_hwDebug;
     SP<CBoolValue> c_ignoreWarps;
 

@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <future>
+#include <numbers>
 
 #include "highres.hpp"
 #include "config/ConfigManager.hpp"
@@ -37,8 +38,15 @@ static void hcLogger(enum eHyprcursorLogLevel level, char* message) {
 
 void CHighresHandler::update() {
     static auto PUSEHYPRCURSOR = CConfigValue<Config::INTEGER>("cursor:enable_hyprcursor");
+    // This also runs from config events, where plugin values may still be
+    // unbound. Resolve the press options by name and check good() first.
+    static auto PRESSENABLED = CConfigValue<Config::BOOL>("plugin:dynamic-cursors:press:enabled");
+    static auto PRESSANGLE   = CConfigValue<Config::INTEGER>("plugin:dynamic-cursors:press:angle");
+    static auto PRESSDISTANCE = CConfigValue<Config::FLOAT>("plugin:dynamic-cursors:press:distance");
 
-    if (!g_pConfigHandler->isEnabled() || !CONFIG(highresEnabled) || !*PUSEHYPRCURSOR || !CONFIG(shakeEnabled)) {
+    const bool pressOn = PRESSENABLED.good() && *PRESSENABLED;
+
+    if (!g_pConfigHandler->isEnabled() || !CONFIG(highresEnabled) || !*PUSEHYPRCURSOR || (!CONFIG(shakeEnabled) && !pressOn)) {
         // free manager if no longer enabled
         if (manager) {
             manager = nullptr;
@@ -56,9 +64,14 @@ void CHighresHandler::update() {
     // CConfigValue resolves by name and reports good() instead.
     static auto PSIZE = CConfigValue<Config::INTEGER>("plugin:dynamic-cursors:hyprcursor:resolution");
     int         cfgSize = PSIZE.good() ? (int)*PSIZE : -1;
-    unsigned int size   = cfgSize != -1 ?
-        cfgSize :
-        std::round(Pointer::Cursor::mgr()->m_currentStyleInfo.size * CONFIG(shakeBase) * 1.5f); // * 1.5f to accommodate for slight growth
+
+    double pressNear = 1.0;
+    if (pressOn && PRESSANGLE.good() && PRESSDISTANCE.good())
+        pressNear = 1.0 + std::sin((float)*PRESSANGLE * std::numbers::pi / 180.0) / std::max(1.f, (float)*PRESSDISTANCE);
+
+    unsigned int size = cfgSize != -1 ? cfgSize :
+                        std::round(Pointer::Cursor::mgr()->m_currentStyleInfo.size *
+                                   std::max(CONFIG(shakeBase) * 1.5f, (float)(pressNear * 1.5))); // headroom for growth / magnification
 
     // we already have loaded the same theme and size
     if (manager && loadedName == name && loadedSize == size)

@@ -15,6 +15,8 @@ class CCursorPassElement : public IPassElement {
         bool     nearest;
         double   stretchAngle;
         Vector2D stretchMagnitude;
+        double   pressAngle    = 0;
+        double   pressDistance = 4.0;
     };
 
     CCursorPassElement(const SRenderData& data);

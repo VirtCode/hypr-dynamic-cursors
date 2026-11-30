@@ -138,9 +138,10 @@ void CDynamicCursors::renderSoftware(Pointer::CPointerManager* pointers, Render:
     auto texture        = pointers->cursorTextureForImage(image);
     bool nearest        = false;
     bool usingMorph     = morph.active();
+    bool usingPress     = resultShown.press.angle > 0.002;
     auto  logicalHotspot = image.hotspot * zoom;
 
-    if (zoom > 1 || usingMorph) {
+    if (zoom > 1 || usingMorph || usingPress) {
         // this first has to undo the hotspot transform from getCursorBoxGlobal
         box.x += image.hotspot.x;
         box.y += image.hotspot.y;
@@ -199,6 +200,8 @@ void CDynamicCursors::renderSoftware(Pointer::CPointerManager* pointers, Render:
     data.nearest          = nearest;
     data.stretchAngle     = resultShown.stretch.angle;
     data.stretchMagnitude = resultShown.stretch.magnitude;
+    data.pressAngle       = resultShown.press.angle;
+    data.pressDistance    = resultShown.press.distance;
 
     g_pHyprRenderer->addPassElement(ctx, makeUnique<CCursorPassElement>(std::move(data)));
 
@@ -249,11 +252,14 @@ CDynamicCursors::SHardwareCursorLayout CDynamicCursors::hardwareCursorLayout(Poi
 
     if (morph.active())
         layout.outputHotspot = morph.getHotspot() * layout.outputSize;
-    else
+    else if (resultShown.press.angle > 0.002 && highres.getTexture() && highres.getBuffer()) {
+        auto buf            = highres.getBuffer();
+        layout.outputHotspot = Vector2D{buf->m_hotspot.x / buf->size.x, buf->m_hotspot.y / buf->size.y} * layout.outputSize;
+    } else
         layout.outputHotspot = image.hotspot * state->monitor->m_scale * zoom;
 
     CBox   box{{}, layout.outputSize};
-    Mat3x3 transform = toTransform(box, resultShown.rotation, layout.outputHotspot, resultShown.stretch.angle, resultShown.stretch.magnitude);
+    Mat3x3 transform = toTransform(box, resultShown.rotation, layout.outputHotspot, resultShown.stretch.angle, resultShown.stretch.magnitude, resultShown.press.angle, resultShown.press.distance);
     const auto matrix = transform.getMatrix();
 
     auto transformPoint = [&](const Vector2D& point) {
@@ -304,6 +310,11 @@ SP<Aquamarine::IBuffer> CDynamicCursors::renderHardware(Pointer::CPointerManager
 
     if (morph.active())
         texture = morph.getTexture();
+    else if (resultShown.press.angle > 0.002) {
+        auto high = highres.getTexture();
+        if (high)
+            texture = high; // load the vector cursor at high resolution for the press
+    }
     if (!texture)
         return nullptr;
 
@@ -393,7 +404,11 @@ SP<Aquamarine::IBuffer> CDynamicCursors::renderHardware(Pointer::CPointerManager
         g_pHyprRenderer->draw(ctx, CClearPassElement::SClearData{{0.F, 0.F, 0.F, 0.F}});
 
     CBox   xbox      = {layout.offset, layout.outputSize};
-    Mat3x3 transform = toTransform(xbox, resultShown.rotation, layout.outputHotspot + layout.offset, resultShown.stretch.angle, resultShown.stretch.magnitude);
+    // hotspot is relative to the cursor image's own origin; xbox.pos() already
+    // accounts for the canvas offset (adding it here would move the hinge away
+    // from the click point)
+    Mat3x3 transform = toTransform(xbox, resultShown.rotation, layout.outputHotspot, resultShown.stretch.angle, resultShown.stretch.magnitude, resultShown.press.angle,
+                                    resultShown.press.distance);
 
     drawCursor(ctx, transform, texture, xbox, damageRegion, zoom > 1 && CONFIG(highresNearest));
 
@@ -565,6 +580,9 @@ void CDynamicCursors::calculate(EModeUpdate type) {
     if (!Pointer::mgr() || !g_pHyprRenderer || !g_pHyprRenderer->m_mostHzMonitor || !State::monitorState())
         return;
 
+    if (type == TICK)
+        pressTilt.update();
+
     IMode* mode = currentMode();
 
     // calculate angle and zoom
@@ -592,12 +610,17 @@ void CDynamicCursors::calculate(EModeUpdate type) {
     } else
         resultShake = 1;
 
+    // the press dip is independent of the selected movement mode
+    const double pressValue   = CONFIG(pressEnabled) ? pressTilt.value() : 0.0;
+    resultMode.press.angle    = pressValue * (CONFIG(pressAngle) * (std::numbers::pi / 180.0));
+    resultMode.press.distance = CONFIG(pressDistance);
+
     auto result = resultMode;
     result.scale *= resultShake;
 
-    if (resultShown.hasDifference(&result, CONFIG(threshold) * (std::numbers::pi / 180.0), 0.01, 0.01)) {
+    if (resultShown.hasDifference(&result, CONFIG(threshold) * (std::numbers::pi / 180.0), 0.01, 0.01, 0.002)) {
         resultShown = result;
-        resultShown.clamp(CONFIG(threshold) * (std::numbers::pi / 180.0), 0.01, 0.01); // clamp low values so it is rendered pixel-perfectly when no effect
+        resultShown.clamp(CONFIG(threshold) * (std::numbers::pi / 180.0), 0.01, 0.01, 0.002); // clamp low values so it is rendered pixel-perfectly when no effect
 
         // lock software cursors if zooming
         if (resultShown.scale > 1) {
@@ -644,6 +667,20 @@ void CDynamicCursors::calculate(EModeUpdate type) {
 
 void CDynamicCursors::setMove() {
     isMove = true;
+}
+
+void CDynamicCursors::onButton(IPointer::SButtonEvent event) {
+    if (!CONFIG(pressEnabled) || event.button != (uint32_t)CONFIG(pressButton))
+        return;
+
+    if (event.state == WL_POINTER_BUTTON_STATE_PRESSED)
+        pressTilt.press();
+    else
+        pressTilt.release();
+
+    // the tick notices the changed spring value and damages/updates the cursor,
+    // exactly like the movement modes do. Calling updateCursorBackend() from
+    // inside the input handler would be reentrant.
 }
 
 void CDynamicCursors::dispatchMagnify(std::optional<int> duration, std::optional<float> size) {

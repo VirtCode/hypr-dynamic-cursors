@@ -12,6 +12,7 @@
 #include "mode/ModeTilt.hpp"
 #include "mode/ModeStretch.hpp"
 #include "other/Shake.hpp"
+#include "other/PressTilt.hpp"
 #include "highres.hpp"
 #include "morph/Morph.hpp"
 
@@ -44,6 +45,9 @@ class CDynamicCursors {
 
     /* hook on move, indicate that next onCursorMoved is actual move */
     void setMove();
+
+    /* called on pointer button events */
+    void onButton(IPointer::SButtonEvent event);
 
     void dispatchMagnify(std::optional<int> duration, std::optional<float> size);
 
@@ -93,6 +97,9 @@ class CDynamicCursors {
 
     // shake
     CShake shake;
+
+    // pointer-down perspective dip
+    CPressTilt pressTilt;
 
     /* is set true if a genuine move is being performed, and will be reset to false after onCursorMoved */
     bool isMove = false;
