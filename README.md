@@ -44,9 +44,17 @@ python3 tools/morph_gif.py --size 200 --delay 0.5 --out morph.gif \
 With no shape names it runs through every protocol shape; `--duration`, `--theme`, `--size`, and `--delay` override the values picked up from the config and environment.
 
 ### pointer-down dip
-Instead of floating flat above the desktop, the cursor can behave like an object being pressed into it. When a button goes down, the cursor hinges at its hotspot and its body pitches back in Z: a perspective transform foreshortens the silhouette and pulls the theme's drop shadow in tighter, while the hotspot stays exactly where it is. On a pointer arrow this makes the tip look like it is pressing straight down into the surface. Releasing the button springs it back to flat.
+Instead of floating flat above the desktop, the cursor can behave like an object being pressed into it. When a button goes down, the cursor hinges at its hotspot and its body tilts toward the viewer: the near portion grows across the screen while its projected length gently foreshortens, and the hotspot stays exactly where it is. On a pointer arrow this makes the tip look planted while the body presses into the surface. Releasing the button springs it back to flat.
 
-The dip works with software and hardware cursors and stacks with the movement modes and morphing. It needs an SVG-based [hyprcursor](#hyprcursor) theme for the tightest shadow, but works with any theme. The curvature is rasterized from the theme at `hyprcursor.resolution` (128 by default here), so it stays crisp while magnified instead of upscaling the small theme texture. Tune it with `press.angle`, `press.distance`, `press.duration`, and `press.damping`, or disable it with `press.enabled` (see [configuration](#configuration)).
+![Pointer-down dip](press.gif)
+
+The GIF above was generated with `tools/press_gif.py`, which uses the same transform and spring as the plugin (the small red dot marks the planted hotspot):
+
+```sh
+python3 tools/press_gif.py --size 200 --out press.gif
+```
+
+The dip works with software and hardware cursors and stacks with the movement modes and morphing. It needs an SVG-based [hyprcursor](#hyprcursor) theme for the tightest shadow, but works with any theme. The dipped cursor is rasterized from the theme at `hyprcursor.resolution` (128 by default here), so it stays crisp while magnified instead of upscaling the small theme texture. Tune it with `press.angle`, `press.distance`, `press.duration`, and `press.damping`, or disable it with `press.enabled` (see [configuration](#configuration)).
 
 ## state
 This plugin is still very early in its development. There are also multiple things which may or may not be implemented in the future:
