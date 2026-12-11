@@ -102,8 +102,10 @@ void CDynamicCursors::renderSoftware(Pointer::CPointerManager* pointers, Render:
             auto buf = highres.getBuffer();
 
             // we calculate a more accurate hotspot location if we have bigger shapes
-            box.x -= (buf->m_hotspot.x / buf->size.x) * pointers->m_currentCursorImage.size.x * zoom;
-            box.y -= (buf->m_hotspot.y / buf->size.y) * pointers->m_currentCursorImage.size.y * zoom;
+            // note: the box is in logical coordinates, so this must use the logical size
+            const auto LOGICALSIZE = pointers->m_currentCursorImage.logicalSize();
+            box.x -= (buf->m_hotspot.x / buf->size.x) * LOGICALSIZE.x * zoom;
+            box.y -= (buf->m_hotspot.y / buf->size.y) * LOGICALSIZE.y * zoom;
 
             // only use nearest-neighbour if magnifying over size
             nearest = CONFIG(highresNearest) == 2 && pointers->m_currentCursorImage.size.x * zoom > buf->size.x;
