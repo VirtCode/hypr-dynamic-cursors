@@ -36,7 +36,7 @@ void drawCursor(Render::CRenderContext& ctx, const Mat3x3& transform, SP<Render:
     std::swap(ctx.m_data.targetProjection, proj);
     ctx.m_data.useNearestNeighbor = nearest;
 
-    g_pHyprRenderer->draw(ctx, CTexPassElement::SRenderData{.tex = tex, .box = box}, damage);
+    Render::renderer()->draw(ctx, CTexPassElement::SRenderData{.tex = tex, .box = box}, damage);
 
     std::swap(ctx.m_data.targetProjection, proj);
     ctx.m_data.useNearestNeighbor = false;
