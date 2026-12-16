@@ -17,7 +17,7 @@ SModeResult CModeTilt::update(Vector2D pos) {
     auto full_tilt = CONFIG(tiltFull);
 
     // create samples array
-    int max = std::max(1, (int)(g_pHyprRenderer->m_mostHzMonitor->m_refreshRate / 1000 * window)); // [window]ms worth of history, avoiding divide by 0
+    int max = std::max(1, (int)(Render::renderer()->m_mostHzMonitor->m_refreshRate / 1000 * window)); // [window]ms worth of history, avoiding divide by 0
     samples.resize(max, pos);
     samples_index = std::min(samples_index, max - 1);
 

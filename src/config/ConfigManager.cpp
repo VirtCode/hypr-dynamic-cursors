@@ -87,7 +87,7 @@ CConfigHandler::CConfigHandler() {
 
         // after reload, activate current shape
         // this also reloads the props from the actual config
-        m_shapeRules->activate(g_pHyprRenderer->m_lastCursorData.name);
+        m_shapeRules->activate(Render::renderer()->m_lastCursorData.name);
     });
 
     // add magnify dispatcher
@@ -96,7 +96,7 @@ CConfigHandler::CConfigHandler() {
 
 bool CConfigHandler::isEnabled() {
     // make sure the compositor is properly initialized
-    return c_enabled->value() && g_pHyprRenderer->m_mostHzMonitor && g_pDynamicCursors;
+    return c_enabled->value() && Render::renderer()->m_mostHzMonitor && g_pDynamicCursors;
 }
 
 void CConfigHandler::showError(const std::string& err) {

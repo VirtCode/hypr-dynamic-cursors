@@ -5,7 +5,7 @@
 #undef private
 
 #include <hyprcursor/hyprcursor.hpp>
-#include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
+#include <hyprland/src/eventLoop/EventLoopManager.hpp>
 #include <hyprutils/math/Vector2D.hpp>
 
 #include "mode/ModeRotate.hpp"
@@ -47,7 +47,7 @@ class CDynamicCursors {
     void dispatchMagnify(std::optional<int> duration, std::optional<float> size);
 
   private:
-    SP<CEventLoopTimer> tick;
+    SP<EventLoop::CEventLoopTimer> tick;
 
     /* hyprcursor handler for highres images */
     CHighresHandler highres;
