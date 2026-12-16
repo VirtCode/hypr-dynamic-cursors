@@ -13,23 +13,21 @@
   } @ inputs: let
     systems = ["x86_64-linux"];
     eachSystem = nixpkgs.lib.genAttrs systems;
-    pkgsFor = nixpkgs.legacyPackages;
   in {
     packages = eachSystem (system: {
       default = self.packages.${system}.hypr-dynamic-cursors;
       hypr-dynamic-cursors = let
         inherit (inputs.hyprland.packages.${system}) hyprland;
-        inherit (pkgsFor.${system}) stdenvNoCC gcc14;
 
         name = "hypr-dynamic-cursors";
       in
-        stdenvNoCC.mkDerivation {
+        hyprland.stdenv.mkDerivation {
           inherit name;
           pname = name;
           src = ./.;
 
           inherit (hyprland) buildInputs;
-          nativeBuildInputs = hyprland.nativeBuildInputs ++ [hyprland gcc14];
+          nativeBuildInputs = hyprland.nativeBuildInputs ++ [hyprland];
           enableParallelBuilding = true;
 
           dontUseCmakeConfigure = true;
