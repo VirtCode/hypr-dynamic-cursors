@@ -29,22 +29,23 @@
 #include "mode/Mode.hpp"
 #include "render/CursorPassElement.hpp"
 
-void tickRaw(SP<CEventLoopTimer> self, void* data) {
+void tickRaw(SP<EventLoop::CEventLoopTimer> self, void* data) {
     if (g_pConfigHandler->isEnabled())
         g_pDynamicCursors->onTick(Pointer::mgr().get());
 
-    const int TIMEOUT = g_pHyprRenderer->m_mostHzMonitor && g_pHyprRenderer->m_mostHzMonitor->m_refreshRate > 0 ? 1000.0 / g_pHyprRenderer->m_mostHzMonitor->m_refreshRate : 16;
+    const int TIMEOUT =
+        Render::renderer()->m_mostHzMonitor && Render::renderer()->m_mostHzMonitor->m_refreshRate > 0 ? 1000.0 / Render::renderer()->m_mostHzMonitor->m_refreshRate : 16;
     self->updateTimeout(std::chrono::milliseconds(TIMEOUT));
 }
 
 CDynamicCursors::CDynamicCursors() {
-    this->tick = SP<CEventLoopTimer>(new CEventLoopTimer(std::chrono::microseconds(500), tickRaw, nullptr));
-    g_pEventLoopManager->addTimer(this->tick);
+    this->tick = makeShared<EventLoop::CEventLoopTimer>(std::chrono::microseconds(500), tickRaw, nullptr);
+    EventLoop::mgr()->addTimer(this->tick);
 }
 
 CDynamicCursors::~CDynamicCursors() {
     // stop and deallocate timer
-    g_pEventLoopManager->removeTimer(this->tick);
+    EventLoop::mgr()->removeTimer(this->tick);
     this->tick.reset();
 
     // release software lock
@@ -143,7 +144,7 @@ void CDynamicCursors::renderSoftware(Pointer::CPointerManager* pointers, Render:
     data.stretchAngle     = resultShown.stretch.angle;
     data.stretchMagnitude = resultShown.stretch.magnitude;
 
-    g_pHyprRenderer->addPassElement(ctx, makeUnique<CCursorPassElement>(std::move(data)));
+    Render::renderer()->addPassElement(ctx, makeUnique<CCursorPassElement>(std::move(data)));
 
     if (pointers->m_currentCursorImage.surface)
         pointers->m_currentCursorImage.surface->resource()->frame(now);
@@ -170,7 +171,7 @@ void CDynamicCursors::damageSoftware(Pointer::CPointerManager* pointers) {
             continue;
 
         if ((mw->softwareLocks > 0 || mw->hardwareFailed || *PNOHW) && b.overlaps({mw->monitor->m_position, mw->monitor->m_size})) {
-            g_pHyprRenderer->damageBox(b, mw->monitor->shouldSkipScheduleFrameOnMouseEvent());
+            Render::renderer()->damageBox(b, mw->monitor->shouldSkipScheduleFrameOnMouseEvent());
             break;
         }
     }
@@ -182,7 +183,7 @@ It is largely copied from hyprland, but adjusted to allow the cursor to be rotat
 */
 SP<Aquamarine::IBuffer> CDynamicCursors::renderHardware(Pointer::CPointerManager* pointers, SP<Pointer::CPointerManager::SMonitorPointerState> state,
                                                         SP<Render::ITexture> texture) {
-    if (g_pHyprRenderer->context().active())
+    if (Render::renderer()->context().active())
         return nullptr;
 
     auto output = state->monitor->m_output;
@@ -226,7 +227,7 @@ SP<Aquamarine::IBuffer> CDynamicCursors::renderHardware(Pointer::CPointerManager
         options.length   = 3;
         options.scanout  = true;
         options.cursor   = true;
-        options.multigpu = state->monitor->m_output->getBackend()->preferredAllocator()->drmFD() != g_pCompositor->m_drm.fd;
+        options.multigpu = state->monitor->m_output->getBackend()->preferredAllocator()->drmFD() != Core::compositor()->m_drm.fd;
         // We do not set the format. If it's unset (DRM_FORMAT_INVALID) then the swapchain will pick for us,
         // but if it's set, we don't wanna change it.
 
@@ -254,7 +255,7 @@ SP<Aquamarine::IBuffer> CDynamicCursors::renderHardware(Pointer::CPointerManager
 
     CRegion damage = {0, 0, INT16_MAX, INT16_MAX};
 
-    auto RBO = g_pHyprRenderer->getOrCreateRenderbuffer(buf, state->monitor->m_cursorSwapchain->currentOptions().format);
+    auto RBO = Render::renderer()->getOrCreateRenderbuffer(buf, state->monitor->m_cursorSwapchain->currentOptions().format);
 
     // we just fail if we cannot create a render buffer, this will force hl to render software cursors, which we support
     if (!RBO)
@@ -266,19 +267,19 @@ SP<Aquamarine::IBuffer> CDynamicCursors::renderHardware(Pointer::CPointerManager
     CRegion damageRegion = {0, 0, INT_MAX, INT_MAX};
 
     FB->setImageDescription(state->monitor->m_imageDescription);
-    if (!g_pHyprRenderer->beginFullFakeRender(state->monitor.lock(), damageRegion, RBO->getFB()))
+    if (!Render::renderer()->beginFullFakeRender(state->monitor.lock(), damageRegion, RBO->getFB()))
         return nullptr;
 
-    auto& ctx         = g_pHyprRenderer->context();
+    auto& ctx         = Render::renderer()->context();
     ctx.m_data.fbSize = FB->m_size;
-    g_pHyprRenderer->setProjectionType(ctx, Render::RPT_FB);
+    Render::renderer()->setProjectionType(ctx, Render::RPT_FB);
     ctx.m_data.transformDamage = true;
-    g_pHyprRenderer->startRenderPass(ctx);
+    Render::renderer()->startRenderPass(ctx);
 
     if (CONFIG(hwDebug))
-        g_pHyprRenderer->draw(ctx, CClearPassElement::SClearData{CHyprColor{rand() / float(RAND_MAX), rand() / float(RAND_MAX), rand() / float(RAND_MAX), 1.F}});
+        Render::renderer()->draw(ctx, CClearPassElement::SClearData{CHyprColor{rand() / float(RAND_MAX), rand() / float(RAND_MAX), rand() / float(RAND_MAX), 1.F}});
     else
-        g_pHyprRenderer->draw(ctx, CClearPassElement::SClearData{{0.F, 0.F, 0.F, 0.F}});
+        Render::renderer()->draw(ctx, CClearPassElement::SClearData{{0.F, 0.F, 0.F, 0.F}});
 
     CBox   xbox      = {cursorPadding, Vector2D{Pointer::mgr()->m_currentCursorImage.size / Pointer::mgr()->m_currentCursorImage.scale * state->monitor->m_scale * zoom}.round()};
     Mat3x3 transform = toTransform(xbox, resultShown.rotation, Pointer::mgr()->m_currentCursorImage.hotspot * state->monitor->m_scale * zoom, resultShown.stretch.angle,
@@ -286,7 +287,7 @@ SP<Aquamarine::IBuffer> CDynamicCursors::renderHardware(Pointer::CPointerManager
 
     drawCursor(ctx, transform, texture, xbox, damageRegion, zoom > 1 && CONFIG(highresNearest));
 
-    g_pHyprRenderer->endRender();
+    Render::renderer()->endRender();
 
     return buf;
 }

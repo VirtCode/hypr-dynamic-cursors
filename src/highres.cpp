@@ -147,7 +147,7 @@ void CHighresHandler::loadShape(const std::string& name) {
     buffer = makeShared<Pointer::Cursor::CCursorBuffer>(shape.images[0].surface, Vector2D{shape.images[0].size, shape.images[0].size},
                                                         Vector2D{shape.images[0].hotspotX, shape.images[0].hotspotY});
 
-    texture = g_pHyprRenderer->createTexture(SP<Aquamarine::IBuffer>(buffer));
+    texture = Render::renderer()->createTexture(SP<Aquamarine::IBuffer>(buffer));
 }
 
 SP<Render::ITexture> CHighresHandler::getTexture() {
