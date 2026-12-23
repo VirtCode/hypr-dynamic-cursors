@@ -246,10 +246,9 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 }
 
 APICALL EXPORT void PLUGIN_EXIT() {
-
     // we need to remove our pass elements because otherwise we'll have some
     // invalid passes after unload, causing a SEGV
-    g_pHyprRenderer->context().m_pass.removeAllOfType("CCursorPassElement");
+    Render::renderer()->context().m_pass.removeAllOfType("CCursorPassElement");
 }
 
 // Do NOT change this function.

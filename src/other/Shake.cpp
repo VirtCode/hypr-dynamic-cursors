@@ -8,7 +8,7 @@
 #include <hyprland/src/animation/AnimationManager.hpp>
 #include <hyprland/src/ipc/s2/S2.hpp>
 #include <hyprutils/animation/AnimationConfig.hpp>
-#include <hyprland/src/render/Renderer.hpp>
+#include <hyprland/src/state/MonitorState.hpp>
 #include <hyprland/src/event/EventBus.hpp>
 
 CShake::CShake() {
@@ -34,7 +34,8 @@ CShake::CShake() {
 
 double CShake::update(Vector2D pos) {
 
-    int max = std::max(1, (int)(g_pHyprRenderer->m_mostHzMonitor->m_refreshRate)); // 1s worth of history, avoiding divide by 0
+    const auto MOSTHZMONITOR = State::monitorState()->mostHzMonitor();
+    int max = std::max(1, (int)(MOSTHZMONITOR->m_refreshRate)); // 1s worth of history, avoiding divide by 0
     samples.resize(max);
     samples_distance.resize(max);
     samples_index = std::min(samples_index, max - 1);
@@ -65,7 +66,7 @@ double CShake::update(Vector2D pos) {
     // if diagonal sufficiently large and over threshold
     double amount = (trail / diagonal) - CONFIG(shakeThreshold);
     if (diagonal > 100 && amount > 0) {
-        float delta = 1.F / g_pHyprRenderer->m_mostHzMonitor->m_refreshRate;
+        float delta = 1.F / MOSTHZMONITOR->m_refreshRate;
 
         float next = this->zoom->goal();
 

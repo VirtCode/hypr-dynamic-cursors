@@ -6,6 +6,8 @@
 
 #include <hyprland/src/config/lua/bindings/LuaBindingsInternal.hpp>
 #include <hyprland/src/render/Renderer.hpp>
+#include <hyprland/src/pointer/cursor/CursorVisibilityController.hpp>
+#include <hyprland/src/state/MonitorState.hpp>
 #include <hyprland/src/plugins/PluginAPI.hpp>
 #include <hyprland/src/event/EventBus.hpp>
 #include <hyprland/src/debug/log/Logger.hpp>
@@ -87,7 +89,7 @@ CConfigHandler::CConfigHandler() {
 
         // after reload, activate current shape
         // this also reloads the props from the actual config
-        m_shapeRules->activate(g_pHyprRenderer->m_lastCursorData.name);
+        m_shapeRules->activate(Pointer::Cursor::visibility()->lastCursorData().name);
     });
 
     // add magnify dispatcher
@@ -96,7 +98,7 @@ CConfigHandler::CConfigHandler() {
 
 bool CConfigHandler::isEnabled() {
     // make sure the compositor is properly initialized
-    return c_enabled->value() && g_pHyprRenderer->m_mostHzMonitor && g_pDynamicCursors;
+    return c_enabled->value() && State::monitorState()->mostHzMonitor() && g_pDynamicCursors;
 }
 
 void CConfigHandler::showError(const std::string& err) {
