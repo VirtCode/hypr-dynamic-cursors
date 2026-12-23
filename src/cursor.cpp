@@ -16,6 +16,7 @@
 #include <hyprland/src/protocols/core/Seat.hpp>
 #include <hyprland/src/debug/log/Logger.hpp>
 #include <hyprland/src/helpers/math/Math.hpp>
+#include <hyprland/src/output/Damage.hpp>
 #include <hyprutils/utils/ScopeGuard.hpp>
 #include <cmath>
 #include <cstdlib>
@@ -172,7 +173,7 @@ void CDynamicCursors::damageSoftware(Pointer::CPointerManager* pointers) {
             continue;
 
         if ((mw->softwareLocks > 0 || mw->hardwareFailed || *PNOHW) && b.overlaps({mw->monitor->m_position, mw->monitor->m_size})) {
-            Render::renderer()->damageBox(b, mw->monitor->shouldSkipScheduleFrameOnMouseEvent());
+            Monitor::Damage::box(b, mw->monitor->shouldSkipScheduleFrameOnMouseEvent());
             break;
         }
     }
