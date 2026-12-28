@@ -448,6 +448,9 @@ void CDynamicCursors::calculate(EModeUpdate type) {
     result.scale *= resultShake;
 
     if (resultShown.hasDifference(&result, CONFIG(threshold) * (std::numbers::pi / 180.0), 0.01, 0.01)) {
+        // damage the old area first, a cursor shrinking in one step leaves parts outside of the new one
+        Pointer::mgr()->damageIfSoftware();
+
         resultShown = result;
         resultShown.clamp(CONFIG(threshold) * (std::numbers::pi / 180.0), 0.01, 0.01); // clamp low values so it is rendered pixel-perfectly when no effect
 
@@ -459,9 +462,6 @@ void CDynamicCursors::calculate(EModeUpdate type) {
             }
         } else {
             if (zoomSoftware) {
-                // damage so it is cleared properly
-                Pointer::mgr()->damageIfSoftware();
-
                 Pointer::mgr()->unlockSoftwareAll();
                 zoomSoftware = false;
             }
