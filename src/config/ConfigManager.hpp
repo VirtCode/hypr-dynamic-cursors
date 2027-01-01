@@ -24,10 +24,12 @@ using namespace Config::Values;
 class CConfigHandler {
   public:
     SP<CBoolValue>   c_enabled;
+    SP<CBoolValue>   c_disableWhenHidden;
     SP<CVariantProp> c_mode;
     SP<CIntValue>    c_threshold;
 
     SP<CBoolValue>  c_shakeEnabled;
+    SP<CBoolValue>  c_shakeDisableOnDrag;
     SP<CBoolValue>  c_shakeEffects;
     SP<CBoolValue>  c_shakeIPC;
     SP<CFloatValue> c_shakeThreshold;

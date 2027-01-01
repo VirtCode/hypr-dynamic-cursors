@@ -4,10 +4,14 @@
 #include <hyprland/src/errorOverlay/Overlay.hpp>
 #undef private
 
+#include "../compat.hpp"
+
 #include <hyprland/src/config/lua/bindings/LuaBindingsInternal.hpp>
 #include <hyprland/src/render/Renderer.hpp>
+#if DC_HYPRLAND_NEW_API
 #include <hyprland/src/pointer/cursor/CursorVisibilityController.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
+#endif
 #include <hyprland/src/plugins/PluginAPI.hpp>
 #include <hyprland/src/event/EventBus.hpp>
 #include <hyprland/src/debug/log/Logger.hpp>
@@ -30,11 +34,13 @@ CConfigHandler::CConfigHandler() {
     // add config variables
     // clang-format off
     c_enabled         = conf(NS("enabled"),                true,                   "global toggle for the plugin");
+    c_disableWhenHidden = conf(NS("disable_when_hidden"),  true,                   "disable cursor effects and shake magnification while the cursor is hidden");
     c_mode            = prop(NS("mode"),                   "tilt",                 "sets the cursor behaviour (tilt, rotate, stretch, none)", {{"tilt", MODE_TILT}, {"rotate", MODE_ROTATE}, {"stretch", MODE_STRETCH}, {"none", MODE_NONE}});
     c_threshold       = conf(NS("threshold"),              2,                      "minimum angle difference in degrees after which the shape is changed");
 
-    c_shakeEnabled    = conf(NS("shake:enabled"),          true,                   "enables shake to find");
-    c_shakeEffects    = conf(NS("shake:effects"),          false,                  "show cursor behaviour while shaking");
+    c_shakeEnabled       = conf(NS("shake:enabled"),          true,               "enables shake to find");
+    c_shakeDisableOnDrag = conf(NS("shake:disable_on_drag"),  true,               "disable shake detection while dragging or resizing windows");
+    c_shakeEffects       = conf(NS("shake:effects"),          false,              "show cursor behaviour while shaking");
     c_shakeIPC        = conf(NS("shake:ipc"),              false,                  "enable ipc events for shake");
     c_shakeThreshold  = conf(NS("shake:threshold"),        6.0f,                   "controls how soon a shake is detected");
     c_shakeBase       = conf(NS("shake:base"),             4.0f,                   "magnification level immediately after shake start");
@@ -89,7 +95,12 @@ CConfigHandler::CConfigHandler() {
 
         // after reload, activate current shape
         // this also reloads the props from the actual config
+#if DC_HYPRLAND_NEW_API
         m_shapeRules->activate(Pointer::Cursor::visibility()->lastCursorData().name);
+#else
+        if (g_pHyprRenderer)
+            m_shapeRules->activate(g_pHyprRenderer->m_lastCursorData.name);
+#endif
     });
 
     // add magnify dispatcher
@@ -98,7 +109,7 @@ CConfigHandler::CConfigHandler() {
 
 bool CConfigHandler::isEnabled() {
     // make sure the compositor is properly initialized
-    return c_enabled->value() && State::monitorState()->mostHzMonitor() && g_pDynamicCursors;
+    return c_enabled->value() && DC_MOST_HZ_MONITOR && g_pDynamicCursors;
 }
 
 void CConfigHandler::showError(const std::string& err) {

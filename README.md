@@ -151,6 +151,9 @@ hl.config { plugin = { dynamic_cursors = {
     -- enables the plugin
     enabled = true,
 
+    -- disables cursor effects and shake magnification while the cursor is hidden
+    disable_when_hidden = true,
+
     -- sets the cursor behaviour, supports these values:
     -- tilt    - tilt the cursor based on x-velocity
     -- rotate  - rotate the cursor based on movement direction
@@ -222,6 +225,9 @@ hl.config { plugin = { dynamic_cursors = {
 
         -- enables shake to find
         enabled = true,
+
+        -- disables shake detection while dragging or resizing windows
+        disable_on_drag = true,
 
         -- controls how soon a shake is detected
         -- lower values mean sooner

@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include <dlfcn.h>
 
+#include "compat.hpp"
 #include "globals.hpp"
 #include "cursor.hpp"
 #include "config/ConfigManager.hpp"
@@ -248,7 +249,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 APICALL EXPORT void PLUGIN_EXIT() {
     // we need to remove our pass elements because otherwise we'll have some
     // invalid passes after unload, causing a SEGV
-    Render::renderer()->context().m_pass.removeAllOfType("CCursorPassElement");
+    DC_RENDERER->context().m_pass.removeAllOfType("CCursorPassElement");
 }
 
 // Do NOT change this function.
