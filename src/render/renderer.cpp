@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "../compat.hpp"
 
 #include <hyprland/src/render/Renderer.hpp>
 
@@ -36,7 +37,7 @@ void drawCursor(Render::CRenderContext& ctx, const Mat3x3& transform, SP<Render:
     std::swap(ctx.m_data.targetProjection, proj);
     ctx.m_data.useNearestNeighbor = nearest;
 
-    Render::renderer()->draw(ctx, CTexPassElement::SRenderData{.tex = tex, .box = box}, damage);
+    DC_RENDERER->draw(ctx, CTexPassElement::SRenderData{.tex = tex, .box = box}, damage);
 
     std::swap(ctx.m_data.targetProjection, proj);
     ctx.m_data.useNearestNeighbor = false;

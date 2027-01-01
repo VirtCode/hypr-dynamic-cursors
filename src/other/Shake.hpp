@@ -22,6 +22,8 @@ class CShake {
 
     /* force magnification regardless of speed now */
     void force(std::optional<int> duration, std::optional<float> size);
+    /* cancel any active magnification and clear movement history */
+    void reset();
 
   private:
     /* tracks whether the current shake has already been announced in the ipc */

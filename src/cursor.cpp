@@ -9,6 +9,8 @@
 #include <hyprland/src/Compositor.hpp>
 #undef private
 
+#include "compat.hpp"
+
 #include <hyprcursor/hyprcursor.hpp>
 #include <hyprland/src/config/ConfigValue.hpp>
 #include <hyprland/src/protocols/core/Compositor.hpp>
@@ -16,7 +18,11 @@
 #include <hyprland/src/protocols/core/Seat.hpp>
 #include <hyprland/src/debug/log/Logger.hpp>
 #include <hyprland/src/helpers/math/Math.hpp>
+#if DC_HYPRLAND_NEW_API
 #include <hyprland/src/output/Damage.hpp>
+#else
+#include <hyprland/src/render/Renderer.hpp>
+#endif
 #include <hyprutils/utils/ScopeGuard.hpp>
 #include <cmath>
 #include <cstdlib>
@@ -30,24 +36,37 @@
 #include "mode/Mode.hpp"
 #include "render/CursorPassElement.hpp"
 
-void tickRaw(SP<EventLoop::CEventLoopTimer> self, void* data) {
+#if DC_HYPRLAND_NEW_API
+#include <hyprland/src/pointer/cursor/CursorVisibilityController.hpp>
+#endif
+
+static bool cursorHidden() {
+#if DC_HYPRLAND_NEW_API
+    const auto VISIBILITY = Pointer::Cursor::visibility();
+    return !VISIBILITY || !VISIBILITY->shouldRender();
+#else
+    return !DC_RENDERER || !DC_RENDERER->shouldRenderCursor();
+#endif
+}
+
+void tickRaw(SP<DC_EVENT_LOOP_TIMER> self, void* data) {
     if (g_pConfigHandler->isEnabled())
         g_pDynamicCursors->onTick(Pointer::mgr().get());
 
-    const auto MOSTHZMONITOR = State::monitorState()->mostHzMonitor();
+    const auto MOSTHZMONITOR = DC_MOST_HZ_MONITOR;
     const int TIMEOUT =
         MOSTHZMONITOR && MOSTHZMONITOR->m_refreshRate > 0 ? 1000.0 / MOSTHZMONITOR->m_refreshRate : 16;
     self->updateTimeout(std::chrono::milliseconds(TIMEOUT));
 }
 
 CDynamicCursors::CDynamicCursors() {
-    this->tick = makeShared<EventLoop::CEventLoopTimer>(std::chrono::microseconds(500), tickRaw, nullptr);
-    EventLoop::mgr()->addTimer(this->tick);
+    this->tick = makeShared<DC_EVENT_LOOP_TIMER>(std::chrono::microseconds(500), tickRaw, nullptr);
+    DC_EVENT_LOOP_MGR->addTimer(this->tick);
 }
 
 CDynamicCursors::~CDynamicCursors() {
     // stop and deallocate timer
-    EventLoop::mgr()->removeTimer(this->tick);
+    DC_EVENT_LOOP_MGR->removeTimer(this->tick);
     this->tick.reset();
 
     // release software lock
@@ -146,7 +165,7 @@ void CDynamicCursors::renderSoftware(Pointer::CPointerManager* pointers, Render:
     data.stretchAngle     = resultShown.stretch.angle;
     data.stretchMagnitude = resultShown.stretch.magnitude;
 
-    Render::renderer()->addPassElement(ctx, makeUnique<CCursorPassElement>(std::move(data)));
+    DC_RENDERER->addPassElement(ctx, makeUnique<CCursorPassElement>(std::move(data)));
 
     if (pointers->m_currentCursorImage.surface)
         pointers->m_currentCursorImage.surface->resource()->frame(now);
@@ -173,7 +192,11 @@ void CDynamicCursors::damageSoftware(Pointer::CPointerManager* pointers) {
             continue;
 
         if ((mw->softwareLocks > 0 || mw->hardwareFailed || *PNOHW) && b.overlaps({mw->monitor->m_position, mw->monitor->m_size})) {
+#if DC_HYPRLAND_NEW_API
             Monitor::Damage::box(b, mw->monitor->shouldSkipScheduleFrameOnMouseEvent());
+#else
+            DC_RENDERER->damageBox(b, mw->monitor->shouldSkipScheduleFrameOnMouseEvent());
+#endif
             break;
         }
     }
@@ -185,7 +208,7 @@ It is largely copied from hyprland, but adjusted to allow the cursor to be rotat
 */
 SP<Aquamarine::IBuffer> CDynamicCursors::renderHardware(Pointer::CPointerManager* pointers, SP<Pointer::CPointerManager::SMonitorPointerState> state,
                                                         SP<Render::ITexture> texture) {
-    if (Render::renderer()->context().active())
+    if (DC_RENDERER->context().active())
         return nullptr;
 
     auto output = state->monitor->m_output;
@@ -229,7 +252,7 @@ SP<Aquamarine::IBuffer> CDynamicCursors::renderHardware(Pointer::CPointerManager
         options.length   = 3;
         options.scanout  = true;
         options.cursor   = true;
-        options.multigpu = state->monitor->m_output->getBackend()->preferredAllocator()->drmFD() != Core::compositor()->m_drm.fd;
+        options.multigpu = state->monitor->m_output->getBackend()->preferredAllocator()->drmFD() != DC_COMPOSITOR->m_drm.fd;
         // We do not set the format. If it's unset (DRM_FORMAT_INVALID) then the swapchain will pick for us,
         // but if it's set, we don't wanna change it.
 
@@ -257,7 +280,7 @@ SP<Aquamarine::IBuffer> CDynamicCursors::renderHardware(Pointer::CPointerManager
 
     CRegion damage = {0, 0, INT16_MAX, INT16_MAX};
 
-    auto RBO = Render::renderer()->getOrCreateRenderbuffer(buf, state->monitor->m_cursorSwapchain->currentOptions().format);
+    auto RBO = DC_RENDERER->getOrCreateRenderbuffer(buf, state->monitor->m_cursorSwapchain->currentOptions().format);
 
     // we just fail if we cannot create a render buffer, this will force hl to render software cursors, which we support
     if (!RBO)
@@ -269,19 +292,19 @@ SP<Aquamarine::IBuffer> CDynamicCursors::renderHardware(Pointer::CPointerManager
     CRegion damageRegion = {0, 0, INT_MAX, INT_MAX};
 
     FB->setImageDescription(state->monitor->m_imageDescription);
-    if (!Render::renderer()->beginFullFakeRender(state->monitor.lock(), damageRegion, RBO->getFB()))
+    if (!DC_RENDERER->beginFullFakeRender(state->monitor.lock(), damageRegion, RBO->getFB()))
         return nullptr;
 
-    auto& ctx         = Render::renderer()->context();
+    auto& ctx         = DC_RENDERER->context();
     ctx.m_data.fbSize = FB->m_size;
-    Render::renderer()->setProjectionType(ctx, Render::RPT_FB);
+    DC_RENDERER->setProjectionType(ctx, Render::RPT_FB);
     ctx.m_data.transformDamage = true;
-    Render::renderer()->startRenderPass(ctx);
+    DC_RENDERER->startRenderPass(ctx);
 
     if (CONFIG(hwDebug))
-        Render::renderer()->draw(ctx, CClearPassElement::SClearData{CHyprColor{rand() / float(RAND_MAX), rand() / float(RAND_MAX), rand() / float(RAND_MAX), 1.F}});
+        DC_RENDERER->draw(ctx, CClearPassElement::SClearData{CHyprColor{rand() / float(RAND_MAX), rand() / float(RAND_MAX), rand() / float(RAND_MAX), 1.F}});
     else
-        Render::renderer()->draw(ctx, CClearPassElement::SClearData{{0.F, 0.F, 0.F, 0.F}});
+        DC_RENDERER->draw(ctx, CClearPassElement::SClearData{{0.F, 0.F, 0.F, 0.F}});
 
     CBox   xbox      = {cursorPadding, Vector2D{Pointer::mgr()->m_currentCursorImage.size / Pointer::mgr()->m_currentCursorImage.scale * state->monitor->m_scale * zoom}.round()};
     Mat3x3 transform = toTransform(xbox, resultShown.rotation, Pointer::mgr()->m_currentCursorImage.hotspot * state->monitor->m_scale * zoom, resultShown.stretch.angle,
@@ -289,7 +312,7 @@ SP<Aquamarine::IBuffer> CDynamicCursors::renderHardware(Pointer::CPointerManager
 
     drawCursor(ctx, transform, texture, xbox, damageRegion, zoom > 1 && CONFIG(highresNearest));
 
-    Render::renderer()->endRender();
+    DC_RENDERER->endRender();
 
     return buf;
 }
@@ -418,31 +441,46 @@ IMode* CDynamicCursors::currentMode() {
 }
 
 void CDynamicCursors::calculate(EModeUpdate type) {
+    if (CONFIG(disableWhenHidden) && cursorHidden()) {
+        if (!hiddenSuppressed) {
+            IMode* mode = currentMode();
+            if (mode)
+                mode->reset();
+            lastMode = nullptr;
+            shake.reset();
+            hiddenSuppressed = true;
+        }
 
-    IMode* mode = currentMode();
-
-    // calculate angle and zoom
-    if (mode) {
-        // reset mode if it has changed
-        if (mode != lastMode)
-            mode->reset();
-
-        if (mode->strategy() == type)
-            resultMode = mode->update(Pointer::mgr()->m_pointerPos);
-    } else
-        resultMode = SModeResult();
-
-    lastMode = mode;
-
-    if (CONFIG(shakeEnabled)) {
-        if (type == TICK)
-            resultShake = shake.update(Pointer::mgr()->m_pointerPos);
-
-        // reset mode results if shaking
-        if (resultShake > 1 && !CONFIG(shakeEffects))
-            resultMode = SModeResult();
-    } else
+        resultMode  = SModeResult();
         resultShake = 1;
+    } else {
+        hiddenSuppressed = false;
+
+        IMode* mode = currentMode();
+
+        // calculate angle and zoom
+        if (mode) {
+            // reset mode if it has changed
+            if (mode != lastMode)
+                mode->reset();
+
+            if (mode->strategy() == type)
+                resultMode = mode->update(Pointer::mgr()->m_pointerPos);
+        } else
+            resultMode = SModeResult();
+
+        lastMode = mode;
+
+        if (CONFIG(shakeEnabled)) {
+            if (type == TICK)
+                resultShake = shake.update(Pointer::mgr()->m_pointerPos);
+
+            // reset mode results if shaking
+            if (resultShake > 1 && !CONFIG(shakeEffects))
+                resultMode = SModeResult();
+        } else
+            resultShake = 1;
+    }
 
     auto result = resultMode;
     result.scale *= resultShake;
@@ -499,6 +537,9 @@ void CDynamicCursors::setMove() {
 
 void CDynamicCursors::dispatchMagnify(std::optional<int> duration, std::optional<float> size) {
     if (!CONFIG(shakeEnabled))
+        return;
+
+    if (CONFIG(disableWhenHidden) && cursorHidden())
         return;
 
     shake.force(duration, size);

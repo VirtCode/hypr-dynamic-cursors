@@ -5,7 +5,12 @@
 #undef private
 
 #include <hyprcursor/hyprcursor.hpp>
+#include "compat.hpp"
+#if DC_HYPRLAND_NEW_API
 #include <hyprland/src/eventLoop/EventLoopManager.hpp>
+#else
+#include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
+#endif
 #include <hyprutils/math/Vector2D.hpp>
 
 #include "mode/ModeRotate.hpp"
@@ -47,7 +52,7 @@ class CDynamicCursors {
     void dispatchMagnify(std::optional<int> duration, std::optional<float> size);
 
   private:
-    SP<EventLoop::CEventLoopTimer> tick;
+    SP<DC_EVENT_LOOP_TIMER> tick;
 
     /* hyprcursor handler for highres images */
     CHighresHandler highres;
@@ -61,6 +66,9 @@ class CDynamicCursors {
 
     // whether we have already locked software for cursor zoom
     bool zoomSoftware = false;
+
+    // whether effects were disabled on the previous update because the cursor was hidden
+    bool hiddenSuppressed = false;
 
     // modes
     CModeRotate  rotate;

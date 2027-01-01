@@ -24,6 +24,7 @@ using namespace Config::Values;
 class CConfigHandler {
   public:
     SP<CBoolValue>   c_enabled;
+    SP<CBoolValue>   c_disableWhenHidden;
     SP<CVariantProp> c_mode;
     SP<CIntValue>    c_threshold;
 

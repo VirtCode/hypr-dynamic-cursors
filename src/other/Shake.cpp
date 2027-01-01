@@ -1,4 +1,5 @@
 #include "../config/ConfigManager.hpp"
+#include "../compat.hpp"
 #include "Shake.hpp"
 
 #include <algorithm>
@@ -8,7 +9,11 @@
 #include <hyprland/src/animation/AnimationManager.hpp>
 #include <hyprland/src/ipc/s2/S2.hpp>
 #include <hyprutils/animation/AnimationConfig.hpp>
+#if DC_HYPRLAND_NEW_API
 #include <hyprland/src/state/MonitorState.hpp>
+#else
+#include <hyprland/src/render/Renderer.hpp>
+#endif
 #include <hyprland/src/event/EventBus.hpp>
 
 CShake::CShake() {
@@ -34,7 +39,7 @@ CShake::CShake() {
 
 double CShake::update(Vector2D pos) {
 
-    const auto MOSTHZMONITOR = State::monitorState()->mostHzMonitor();
+    const auto MOSTHZMONITOR = DC_MOST_HZ_MONITOR;
     int max = std::max(1, (int)(MOSTHZMONITOR->m_refreshRate)); // 1s worth of history, avoiding divide by 0
     samples.resize(max);
     samples_distance.resize(max);
@@ -111,6 +116,19 @@ void CShake::force(std::optional<int> duration, std::optional<float> size) {
     started     = true;
     *this->zoom = size.value_or(CONFIG(shakeBase));
     this->end   = steady_clock::now() + milliseconds(duration.value_or(CONFIG(shakeTimeout)));
+}
+
+void CShake::reset() {
+    started = false;
+    zoom->setValueAndWarp(1.F);
+    samples.clear();
+    samples_distance.clear();
+    samples_index = 0;
+
+    if (ipc) {
+        IPC::Socket2::sock()->postEvent({IPC_SHAKE_END});
+        ipc = false;
+    }
 }
 
 void CShake::warp(Vector2D old, Vector2D pos) {
