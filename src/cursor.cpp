@@ -13,6 +13,7 @@
 
 #include <hyprcursor/hyprcursor.hpp>
 #include <hyprland/src/config/ConfigValue.hpp>
+#include <hyprland/src/layout/LayoutManager.hpp>
 #include <hyprland/src/protocols/core/Compositor.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
 #include <hyprland/src/protocols/core/Seat.hpp>
@@ -47,6 +48,23 @@ static bool cursorHidden() {
 #else
     return !DC_RENDERER || !DC_RENDERER->shouldRenderCursor();
 #endif
+}
+
+static bool windowDragActive() {
+    if (!g_layoutManager)
+        return false;
+
+    const auto& CONTROLLER = g_layoutManager->dragController();
+    if (!CONTROLLER)
+        return false;
+
+    switch (CONTROLLER->mode()) {
+        case MBIND_MOVE:
+        case MBIND_RESIZE:
+        case MBIND_RESIZE_BLOCK_RATIO:
+        case MBIND_RESIZE_FORCE_RATIO: return true;
+        default: return false;
+    }
 }
 
 void tickRaw(SP<DC_EVENT_LOOP_TIMER> self, void* data) {
@@ -441,6 +459,8 @@ IMode* CDynamicCursors::currentMode() {
 }
 
 void CDynamicCursors::calculate(EModeUpdate type) {
+    const bool SUPPRESS_SHAKE = CONFIG(shakeEnabled) && CONFIG(shakeDisableOnDrag) && windowDragActive();
+
     if (CONFIG(disableWhenHidden) && cursorHidden()) {
         if (!hiddenSuppressed) {
             IMode* mode = currentMode();
@@ -472,14 +492,26 @@ void CDynamicCursors::calculate(EModeUpdate type) {
         lastMode = mode;
 
         if (CONFIG(shakeEnabled)) {
-            if (type == TICK)
-                resultShake = shake.update(Pointer::mgr()->m_pointerPos);
+            if (SUPPRESS_SHAKE) {
+                if (!dragShakeSuppressed) {
+                    shake.reset();
+                    dragShakeSuppressed = true;
+                }
+                resultShake = 1;
+            } else {
+                dragShakeSuppressed = false;
 
-            // reset mode results if shaking
-            if (resultShake > 1 && !CONFIG(shakeEffects))
-                resultMode = SModeResult();
-        } else
+                if (type == TICK)
+                    resultShake = shake.update(Pointer::mgr()->m_pointerPos);
+
+                // reset mode results if shaking
+                if (resultShake > 1 && !CONFIG(shakeEffects))
+                    resultMode = SModeResult();
+            }
+        } else {
+            dragShakeSuppressed = false;
             resultShake = 1;
+        }
     }
 
     auto result = resultMode;

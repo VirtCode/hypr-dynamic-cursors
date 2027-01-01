@@ -29,6 +29,7 @@ class CConfigHandler {
     SP<CIntValue>    c_threshold;
 
     SP<CBoolValue>  c_shakeEnabled;
+    SP<CBoolValue>  c_shakeDisableOnDrag;
     SP<CBoolValue>  c_shakeEffects;
     SP<CBoolValue>  c_shakeIPC;
     SP<CFloatValue> c_shakeThreshold;

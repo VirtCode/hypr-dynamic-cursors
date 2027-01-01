@@ -226,6 +226,9 @@ hl.config { plugin = { dynamic_cursors = {
         -- enables shake to find
         enabled = true,
 
+        -- disables shake detection while dragging or resizing windows
+        disable_on_drag = true,
+
         -- controls how soon a shake is detected
         -- lower values mean sooner
         threshold = 6.0,

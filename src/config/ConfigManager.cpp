@@ -38,8 +38,9 @@ CConfigHandler::CConfigHandler() {
     c_mode            = prop(NS("mode"),                   "tilt",                 "sets the cursor behaviour (tilt, rotate, stretch, none)", {{"tilt", MODE_TILT}, {"rotate", MODE_ROTATE}, {"stretch", MODE_STRETCH}, {"none", MODE_NONE}});
     c_threshold       = conf(NS("threshold"),              2,                      "minimum angle difference in degrees after which the shape is changed");
 
-    c_shakeEnabled    = conf(NS("shake:enabled"),          true,                   "enables shake to find");
-    c_shakeEffects    = conf(NS("shake:effects"),          false,                  "show cursor behaviour while shaking");
+    c_shakeEnabled       = conf(NS("shake:enabled"),          true,               "enables shake to find");
+    c_shakeDisableOnDrag = conf(NS("shake:disable_on_drag"),  true,               "disable shake detection while dragging or resizing windows");
+    c_shakeEffects       = conf(NS("shake:effects"),          false,              "show cursor behaviour while shaking");
     c_shakeIPC        = conf(NS("shake:ipc"),              false,                  "enable ipc events for shake");
     c_shakeThreshold  = conf(NS("shake:threshold"),        6.0f,                   "controls how soon a shake is detected");
     c_shakeBase       = conf(NS("shake:base"),             4.0f,                   "magnification level immediately after shake start");

@@ -70,6 +70,9 @@ class CDynamicCursors {
     // whether effects were disabled on the previous update because the cursor was hidden
     bool hiddenSuppressed = false;
 
+    // whether shake detection was disabled on the previous update due to a window drag/resize
+    bool dragShakeSuppressed = false;
+
     // modes
     CModeRotate  rotate;
     CModeTilt    tilt;
